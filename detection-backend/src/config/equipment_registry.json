@@ -3,14 +3,19 @@
     "dumbbell": {
       "model": "src/models/equipment/dumbbell/best.pt",
       "classes": ["dumbbell", "dumbell", "dumb_bell", "dumb"],
-      "confidence": 0.35,
+      "confidence": 0.25,
+      "focus_confidence": 0.16,
       "iou": 0.50,
       "image_size": 640,
-      "every_n_frames": 2,
+      "max_det": 10,
+      "every_n_frames": 1,
+      "focus_crop_ratio": 0.42,
       "association": {
         "type": "wrist",
-        "padding": 0.35,
-        "extra_tolerance": 0.025
+        "padding": 0.25,
+        "extra_tolerance": 0.012,
+        "body_scale_tolerance": 0.32,
+        "min_confidence": 0.22
       }
     }
   },
