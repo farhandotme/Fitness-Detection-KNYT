@@ -1,19 +1,22 @@
-"""
-Bicep-curl detection for the production fitness backend.
+"""High-reliability Bicep Curl detection.
 
-Important design rule:
-    YOLO answers: "Is the required dumbbell present/associated with this hand?"
-    MediaPipe answers: "How is the arm moving?"
+Bicep Curl is intentionally implemented as a two-signal system:
 
-The two signals are fused in this module.  A rep can NEVER be counted when the
-user has never had a dumbbell associated with the target hand, but a brief YOLO
-miss during a real curl does not instantly cancel the rep.
+1. YOLO must establish that the required dumbbell is actually near the active
+   wrist.  The equipment gate is stateful for only a short, bounded grace
+   period so a few motion-blurred YOLO misses do not break a rep.
+2. MediaPipe pose landmarks provide the movement signal.  Rep counting uses a
+   smoothed elbow angle and a hysteresis state machine, not a single-frame
+   threshold.
+
+This separation is important: YOLO answers "is the required dumbbell here?";
+MediaPipe answers "is the arm actually curling?".
 """
 
 from __future__ import annotations
 
-from collections import deque
 import math
+from collections import deque
 from typing import Any, Optional
 
 from src.equipment.detector import EquipmentDetector, equipment_is_associated
@@ -29,56 +32,39 @@ from src.engines.poseEngine import (
     RIGHT_WRIST,
 )
 
-# -------------------------------------------------------------------------
-# Bicep-curl tuning
-# -------------------------------------------------------------------------
+EQUIPMENT_KEY = "dumbbell"
+EQUIPMENT_EXERCISE_KEY = "bicep_curl"
 
-# MediaPipe landmark visibility can dip briefly during fast movement or blur.
-# Keep the body-points strict enough to reject garbage, but less strict than
-# the old 0.50 all-or-nothing gate so the wrist can survive a brief dip.
-MIN_SHOULDER_VISIBILITY = 0.40
-MIN_ELBOW_VISIBILITY = 0.40
-MIN_WRIST_VISIBILITY = 0.25
+# Pose quality
+MIN_LANDMARK_VISIBILITY = 0.45
 
-# Temporal angle smoothing. Five samples is still responsive at ~30 FPS while
-# suppressing one-frame pose spikes.
-ANGLE_HISTORY_SIZE = 5
+# Movement thresholds. Angles are shoulder-elbow-wrist angles in degrees.
+# Hysteresis deliberately leaves a large gap between "start" and "reset" so
+# jitter around a single threshold cannot create repeated reps.
+DOWN_READY_ANGLE = 145.0
+START_CURL_ANGLE = 125.0
+TOP_ANGLE = 95.0
+TOP_EXIT_ANGLE = 98.0
+RETURN_ANGLE = 130.0
+MIN_REP_RANGE = 45.0
+MIN_DIRECTION_SPEED_DEG_S = 8.0
+SMOOTH_WINDOW = 3
+EMA_ALPHA = 1.0
 
-# Movement model. The old implementation required <50° and >160°, which is too
-# strict for many camera angles and body geometries.  We instead learn the
-# person's best extension angle and use a moderate flexion excursion.
-MIN_CURL_RANGE_DEG = 30.0
-START_FLEXION_DELTA_DEG = 25.0
-MIN_START_ANGLE_DEG = 75.0
-MAX_START_ANGLE_DEG = 110.0
-RETURN_TOLERANCE_DEG = 25.0
-MIN_RETURN_ANGLE_DEG = 110.0
+# Equipment gating. Current-frame detections are preferred; the grace period
+# exists only for normal detector dropouts such as blur/occlusion.
+EQUIPMENT_ACQUIRE_WINDOW_S = 0.45
+EQUIPMENT_GRACE_S = 0.85
+EQUIPMENT_FRESH_EVIDENCE_S = 0.75
+EQUIPMENT_PRESTART_EVIDENCE_S = 0.40
+EQUIPMENT_CONFIRM_HITS = 2
 
-# Timing/debounce. A valid repetition can be slow, but tiny pose jitter should
-# never create a rapid double count.
-MIN_REP_DURATION = 0.30
-MAX_REP_DURATION = 12.0
-MIN_REP_INTERVAL = 0.35
-
-# Angle movement required before we expose "movement_detected" in the output.
-MOVEMENT_DELTA_DEG = 1.8
-
-# Equipment gating.  Once a real dumbbell is associated with the wrist, keep a
-# short-lived latch so motion blur / hand occlusion does not instantly disable
-# the rep counter.  The latch is only ever acquired from an actual YOLO hit.
-DUMBBELL_GRACE_SECONDS = 1.75
-
-# Personal posture calibration
+# Posture checks are advisory and never gate a rep.
 CALIBRATION_FRAMES = 15
 ELBOW_FLARE_DELTA_DEG = 22.0
 ELBOW_FLARE_HARD_MAX_DEG = 55.0
 TORSO_LEAN_DELTA_DEG = 12.0
 SHOULDER_SHRUG_RATIO = 0.08
-
-# Partial-rep coaching
-PARTIAL_REP_MARGIN_DEG = 12.0
-PARTIAL_REP_MIN_DESCENT_DEG = 20.0
-PARTIAL_REP_BOUNCE_DEG = 8.0
 
 JOINTS = {
     "left": {
@@ -99,17 +85,6 @@ JOINTS = {
     },
 }
 
-EQUIPMENT_KEY = "dumbbell"
-EQUIPMENT_EXERCISE_KEY = "bicep_curl"
-
-NO_EQUIPMENT_MESSAGE = (
-    "No dumbbell detected in your {side} hand — pick up a dumbbell to start counting."
-)
-MODEL_MISSING_MESSAGE = (
-    "Required dumbbell detector is unavailable. Check the backend console. "
-    "The Bicep Curl rep counter is disabled until the detector is loaded."
-)
-
 
 class _Point:
     __slots__ = ("x", "y")
@@ -123,221 +98,260 @@ def _midpoint(a, b) -> _Point:
     return _Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
 
 
-def _distance(a: _Point, b: _Point) -> float:
-    return math.hypot(a.x - b.x, a.y - b.y)
+def _distance(a, b) -> float:
+    return math.hypot(float(a.x) - float(b.x), float(a.y) - float(b.y))
 
 
-def _visible(point, minimum: float) -> bool:
-    value = getattr(point, "visibility", None)
-    if value is None:
-        # Some MediaPipe objects may omit visibility. Position itself is still
-        # useful, so don't reject solely because the field is unavailable.
-        return True
-    return float(value) >= minimum
-
-
-def _arm_visible(shoulder, elbow, wrist) -> bool:
-    return (
-        _visible(shoulder, MIN_SHOULDER_VISIBILITY)
-        and _visible(elbow, MIN_ELBOW_VISIBILITY)
-        and _visible(wrist, MIN_WRIST_VISIBILITY)
-    )
+def _visible(points) -> bool:
+    for p in points:
+        value = getattr(p, "visibility", None)
+        if value is not None and float(value) < MIN_LANDMARK_VISIBILITY:
+            return False
+    return True
 
 
 def _angle_deg(a, b, c) -> float:
-    """Angle at vertex `b`, between rays b->a and b->c."""
-    ba_x = a.x - b.x
-    ba_y = a.y - b.y
-    bc_x = c.x - b.x
-    bc_y = c.y - b.y
-
-    ba_len = math.hypot(ba_x, ba_y)
-    bc_len = math.hypot(bc_x, bc_y)
-    if ba_len < 1e-8 or bc_len < 1e-8:
+    """Angle at point b between vectors b->a and b->c."""
+    bax = float(a.x) - float(b.x)
+    bay = float(a.y) - float(b.y)
+    bcx = float(c.x) - float(b.x)
+    bcy = float(c.y) - float(b.y)
+    denom = math.hypot(bax, bay) * math.hypot(bcx, bcy)
+    if denom <= 1e-9:
         return 180.0
-
-    cos_angle = (ba_x * bc_x + ba_y * bc_y) / (ba_len * bc_len)
-    cos_angle = max(-1.0, min(1.0, cos_angle))
-    return math.degrees(math.acos(cos_angle))
+    cosine = max(-1.0, min(1.0, (bax * bcx + bay * bcy) / denom))
+    return math.degrees(math.acos(cosine))
 
 
-def _point_to_box_distance(point: _Point, box: dict[str, float]) -> float:
-    dx = max(box["x1"] - point.x, 0.0, point.x - box["x2"])
-    dy = max(box["y1"] - point.y, 0.0, point.y - box["y2"])
-    return math.hypot(dx, dy)
+def _median(values: deque[float]) -> float:
+    ordered = sorted(values)
+    n = len(ordered)
+    mid = n // 2
+    if n % 2:
+        return float(ordered[mid])
+    return (float(ordered[mid - 1]) + float(ordered[mid])) / 2.0
 
 
-# -------------------------------------------------------------------------
-# Equipment association / hysteresis
-# -------------------------------------------------------------------------
+def _body_scale(landmarks) -> float:
+    if landmarks is None:
+        return 0.25
+    try:
+        shoulders = _distance(
+            landmarks[LEFT_SHOULDER], landmarks[RIGHT_SHOULDER]
+        )
+        hips = _distance(landmarks[LEFT_HIP], landmarks[RIGHT_HIP])
+        torso = _distance(
+            _midpoint(landmarks[LEFT_SHOULDER], landmarks[RIGHT_SHOULDER]),
+            _midpoint(landmarks[LEFT_HIP], landmarks[RIGHT_HIP]),
+        )
+        return max(0.10, min(0.60, max(shoulders, hips, torso)))
+    except Exception:
+        return 0.25
 
 
-def _equipment_in_hand(
-    detector: EquipmentDetector,
-    equipment: str,
-    detections,
-    wrist,
-    elbow=None,
-):
-    """Find a dumbbell near the wrist.
+class DumbbellPresenceGate:
+    """Bounded, per-arm dumbbell gate.
 
-    First use the generic registry association.  If that strict box-distance
-    check fails, use a bicep-specific fallback based on normalized forearm
-    length. This matters because a dumbbell can be a little farther from the
-    wrist landmark than its bounding box suggests while the user is curling.
-    """
-    detections = detections or []
-
-    hit = equipment_is_associated(detector, equipment, detections, wrist)
-    if hit is not None:
-        return hit
-
-    forearm = _distance(elbow, wrist) if elbow is not None else 0.10
-    # The tolerance is deliberately generous but bounded.  The object must
-    # still be an expected YOLO class, so this does not unlock on arbitrary
-    # background objects.
-    tolerance = max(0.11, min(0.22, forearm * 1.25 + 0.025))
-
-    best = None
-    best_score = float("inf")
-    for detection in detections:
-        if not detection.get("is_expected_class"):
-            continue
-        box = detection.get("box") or {}
-        distance = _point_to_box_distance(wrist, box)
-        if distance <= tolerance:
-            score = distance - (0.08 * float(detection.get("confidence", 0.0)))
-            if score < best_score:
-                best = detection
-                best_score = score
-
-    return best
-
-
-class _DumbbellGate:
-    """Short-lived per-arm equipment latch.
-
-    `detected_now` is the current YOLO association.
-    `active` is the actual permission signal used by the rep counter.
-
-    A gate can only become active from a real detection. Once active, it can
-    survive a short YOLO gap to handle motion blur/occlusion. It expires
-    completely after the grace period, which prevents no-weight arm motions
-    from being counted.
+    The gate never becomes active from pose alone.  It requires a real YOLO
+    association first.  After confirmation, brief current-frame misses are
+    allowed for at most ``EQUIPMENT_GRACE_S``.  This prevents the previous
+    implementation's indefinite stale-box hallucination.
     """
 
-    def __init__(self, grace_seconds: float = DUMBBELL_GRACE_SECONDS):
-        self.grace_seconds = grace_seconds
-        self.last_seen_s: Optional[float] = None
-        self.last_detection: Optional[dict[str, Any]] = None
+    def __init__(self, side: str):
+        self.side = side
         self.active = False
+        self.state = "missing"
+        self.last_hit_time: Optional[float] = None
+        self.last_hit_confidence: Optional[float] = None
+        self.last_hit: Optional[dict[str, Any]] = None
+        self._recent_hits: deque[float] = deque(maxlen=6)
+        self.current_hit = False
+        self.hit_count = 0
+        self.rep_started_at: Optional[float] = None
+        self.rep_hit_count = 0
 
-    def update(self, detection: Optional[dict[str, Any]], timestamp_s: float) -> tuple[bool, bool]:
-        detected_now = detection is not None
-        if detected_now:
-            self.last_seen_s = timestamp_s
-            self.last_detection = detection
-            self.active = True
-            return True, False
-
-        if (
-            self.active
-            and self.last_seen_s is not None
-            and timestamp_s - self.last_seen_s <= self.grace_seconds
-        ):
-            return False, True
-
+    def reset(self) -> None:
         self.active = False
-        self.last_seen_s = None
-        self.last_detection = None
-        return False, False
+        self.state = "missing"
+        self.last_hit_time = None
+        self.last_hit_confidence = None
+        self.last_hit = None
+        self._recent_hits.clear()
+        self.current_hit = False
+        self.hit_count = 0
+        self.rep_started_at = None
+        self.rep_hit_count = 0
 
-    def close(self):
-        self.active = False
-        self.last_seen_s = None
-        self.last_detection = None
+    def update(
+        self,
+        timestamp_s: float,
+        wrist,
+        detections: list[dict[str, Any]],
+        detector: EquipmentDetector | None,
+        detector_ready: bool,
+        body_scale: float,
+    ) -> dict[str, Any]:
+        if not detector_ready or detector is None:
+            self.active = False
+            self.state = "model_unavailable"
+            self.current_hit = False
+            return self.snapshot(timestamp_s)
+
+        hit = equipment_is_associated(
+            detector,
+            EQUIPMENT_KEY,
+            detections,
+            wrist,
+            body_scale=body_scale,
+        )
+        self.current_hit = hit is not None
+
+        if hit is not None:
+            # Start a new acquisition burst if the previous evidence is old.
+            if (
+                self.last_hit_time is None
+                or timestamp_s - self.last_hit_time > EQUIPMENT_ACQUIRE_WINDOW_S
+            ):
+                self._recent_hits.clear()
+                self.hit_count = 0
+
+            self._recent_hits.append(timestamp_s)
+            self.hit_count += 1
+            self.last_hit_time = timestamp_s
+            self.last_hit_confidence = float(hit.get("confidence", 0.0))
+            self.last_hit = hit
+
+            recent_hits = [
+                t for t in self._recent_hits
+                if timestamp_s - t <= EQUIPMENT_ACQUIRE_WINDOW_S
+            ]
+            # Require two fresh associated observations. This intentionally
+            # ignores a one-frame "strong" false positive near the hand.
+            if len(recent_hits) >= EQUIPMENT_CONFIRM_HITS:
+                self.active = True
+                self.state = "detected"
+
+            if self.rep_started_at is not None:
+                self.rep_hit_count += 1
+        elif self.active and self.last_hit_time is not None:
+            age = timestamp_s - self.last_hit_time
+            if age <= EQUIPMENT_GRACE_S:
+                self.state = "grace"
+            else:
+                self.active = False
+                self.state = "expired"
+                self.last_hit = None
+        else:
+            self.active = False
+            self.state = "missing"
+
+        return self.snapshot(timestamp_s)
+
+    def start_rep(self, timestamp_s: float) -> None:
+        self.rep_started_at = timestamp_s
+        self.rep_hit_count = 1 if self.current_hit else 0
+
+    def finish_rep(self) -> None:
+        self.rep_started_at = None
+        self.rep_hit_count = 0
+
+    def can_complete_rep(self, timestamp_s: float) -> bool:
+        if not self.active or self.last_hit_time is None or self.rep_started_at is None:
+            return False
+
+        # A completed rep must have recent YOLO evidence. The grace period
+        # may preserve an in-progress state, but it cannot by itself authorize
+        # a rep after the detector has been silent for too long.
+        age = timestamp_s - self.last_hit_time
+        return (
+            age <= EQUIPMENT_FRESH_EVIDENCE_S
+            and self.last_hit_time >= self.rep_started_at - EQUIPMENT_PRESTART_EVIDENCE_S
+        )
+
+    def snapshot(self, timestamp_s: float) -> dict[str, Any]:
+        age_ms = None
+        if self.last_hit_time is not None:
+            age_ms = max(0, int((timestamp_s - self.last_hit_time) * 1000))
+        return {
+            "active": self.active,
+            "state": self.state,
+            "current_hit": self.current_hit,
+            "last_hit_age_ms": age_ms,
+            "last_confidence": self.last_hit_confidence,
+            "detection": self.last_hit,
+            "rep_evidence_hits": self.rep_hit_count,
+            "can_complete_rep": self.can_complete_rep(timestamp_s),
+        }
 
 
 class ArmCurlAnalyzer:
-    """Stateful bicep-curl detector for one arm."""
+    """Stateful, per-arm Bicep Curl analyzer."""
 
     def __init__(self, side: str, target_reps: Optional[int] = None):
         if side not in ("left", "right"):
             raise ValueError("side must be 'left' or 'right'")
 
-        self.side = side
         cfg = JOINTS[side]
+        self.side = side
         self.shoulder_idx = cfg["shoulder"]
         self.elbow_idx = cfg["elbow"]
         self.wrist_idx = cfg["wrist"]
         self.hip_idx = cfg["hip"]
         self.opp_shoulder_idx = cfg["opp_shoulder"]
         self.opp_hip_idx = cfg["opp_hip"]
-
         self.target_reps = target_reps
 
-        # Rep state
-        self.stage = "down"
-        self.movement = "stationary"
+        self.phase = "waiting_for_dumbbell"
         self.rep_count = 0
         self.good_reps = 0
         self.flawed_reps = 0
         self.partial_rep_count = 0
 
-        # Angle history
-        self._angle_history: deque[float] = deque(maxlen=ANGLE_HISTORY_SIZE)
+        self.raw_angle: Optional[float] = None
         self.smoothed_angle: Optional[float] = None
         self.last_angle: Optional[float] = None
         self.last_timestamp_s: Optional[float] = None
+        self.angle_samples: deque[float] = deque(maxlen=SMOOTH_WINDOW)
+        self.raw_angle_history: deque[float] = deque(maxlen=4)
+        self.angle_velocity: Optional[float] = None
+
         self.rep_start_time: Optional[float] = None
-        self._rep_angle_acc = 0.0
-        self._last_rep_completed_time: Optional[float] = None
+        self.rep_min_angle: Optional[float] = None
+        self.rep_down_anchor: Optional[float] = None
+        self.rep_angle_travel = 0.0
+        self.rep_direction_frames = 0
+        self._last_rep_quality_issues: set[str] = set()
+        self._current_rep_issues: set[str] = set()
 
-        # Adaptive range-of-motion tracking
-        self._extension_angle: Optional[float] = None
-        self._rep_min_angle: Optional[float] = None
-        self._rep_max_angle: Optional[float] = None
-        self._attempt_started_at: Optional[float] = None
-
-        # Equipment gate
-        self._dumbbell_gate = _DumbbellGate()
-
-        # Session timing
         self.session_start_time: Optional[float] = None
-
-        # Partial rep coaching
-        self._attempt_flagged = False
-
-        # Personal posture baseline
-        self._calib_samples: list[tuple[float, float, float, float]] = []
         self.calibrated = False
+        self._calib_samples: list[tuple[float, float, float, float]] = []
         self._baseline_elbow_flare = 0.0
         self._baseline_torso_lean = 0.0
         self._baseline_shoulder_offset = 0.0
         self._baseline_torso_length = 1.0
-        self._current_rep_issues: set[str] = set()
 
-    # ---------------------------------------------------------------
-    def _classify_tempo(self, duration: Optional[float]) -> Optional[str]:
-        if duration is None:
-            return None
-        if duration >= 4.0:
-            return "too_slow"
-        if duration >= 2.0:
-            return "slow"
-        if duration >= 0.8:
-            return "good"
-        if duration >= 0.4:
-            return "fast"
-        return "too_fast"
+        self.equipment_gate = DumbbellPresenceGate(side)
 
     def _is_complete(self) -> bool:
         return self.target_reps is not None and self.rep_count >= self.target_reps
 
-    def _finish_calibration(self):
-        n = len(self._calib_samples)
-        if n == 0:
+    def _classify_tempo(self, duration: Optional[float]) -> Optional[str]:
+        if duration is None:
+            return None
+        if duration < 0.45:
+            return "fast"
+        if duration < 1.20:
+            return "good"
+        if duration < 2.00:
+            return "slow"
+        return "controlled_slow"
+
+    def _finish_calibration(self) -> None:
+        if not self._calib_samples:
             return
+        n = len(self._calib_samples)
         self._baseline_elbow_flare = sum(s[0] for s in self._calib_samples) / n
         self._baseline_torso_lean = sum(s[1] for s in self._calib_samples) / n
         self._baseline_shoulder_offset = sum(s[2] for s in self._calib_samples) / n
@@ -346,83 +360,24 @@ class ArmCurlAnalyzer:
         )
         self.calibrated = True
 
-    def _reset_active_rep(self):
-        self.stage = "down"
+    def _cancel_attempt(self) -> None:
         self.rep_start_time = None
-        self._rep_angle_acc = 0.0
-        self._rep_min_angle = None
-        self._rep_max_angle = None
-        self._attempt_started_at = None
-        self._attempt_flagged = False
-        self._current_rep_issues = set()
-
-    def _adaptive_start_threshold(self) -> float:
-        if self._extension_angle is None:
-            return MAX_START_ANGLE_DEG
-        return max(
-            MIN_START_ANGLE_DEG,
-            min(MAX_START_ANGLE_DEG, self._extension_angle - 55.0),
-        )
-
-    def _return_threshold(self) -> float:
-        if self._extension_angle is None:
-            return MIN_RETURN_ANGLE_DEG
-        return max(MIN_RETURN_ANGLE_DEG, self._extension_angle - RETURN_TOLERANCE_DEG)
-
-    def _register_completed_rep(
-        self,
-        timestamp_s: float,
-        issues: list[str],
-        angle_acc: float,
-    ) -> tuple[bool, Optional[float], Optional[float], Optional[str], Optional[str], Optional[str]]:
-        duration = (
-            timestamp_s - self.rep_start_time
-            if self.rep_start_time is not None
-            else None
-        )
-        avg_speed = angle_acc / duration if duration and duration > 0 else None
-
-        enough_range = (
-            self._extension_angle is not None
-            and self._rep_min_angle is not None
-            and (self._extension_angle - self._rep_min_angle) >= MIN_CURL_RANGE_DEG
-        )
-        duration_ok = (
-            duration is not None
-            and MIN_REP_DURATION <= duration <= MAX_REP_DURATION
-        )
-        interval_ok = (
-            self._last_rep_completed_time is None
-            or timestamp_s - self._last_rep_completed_time >= MIN_REP_INTERVAL
-        )
-
-        if not (enough_range and duration_ok and interval_ok and angle_acc >= 20.0):
-            return False, duration, avg_speed, None, None, None
-
-        self.rep_count += 1
-        self._last_rep_completed_time = timestamp_s
-        classification = self._classify_tempo(duration)
-
-        if issues:
-            quality = "needs_improvement"
-            self.flawed_reps += 1
+        self.rep_min_angle = None
+        self.rep_down_anchor = None
+        self.rep_angle_travel = 0.0
+        self.rep_direction_frames = 0
+        self._current_rep_issues.clear()
+        if self.equipment_gate.active:
+            self.phase = "down"
         else:
-            quality = "good"
-            self.good_reps += 1
+            self.phase = "waiting_for_dumbbell"
+        self.equipment_gate.finish_rep()
 
-        if issues:
-            issue_text = ", ".join(i.replace("_", " ") for i in sorted(set(issues)))
-            feedback = f"Rep {self.rep_count} counted, but watch your form ({issue_text})."
-        elif classification in ("good", "fast"):
-            feedback = f"Clean rep — {classification} tempo ({duration:.2f}s)."
-        elif classification in ("slow", "too_slow"):
-            feedback = f"Good form, nice and controlled ({duration:.2f}s)."
-        else:
-            feedback = f"Clean rep, but control the tempo ({duration:.2f}s)."
+    def _stage_for_output(self) -> str:
+        if self.phase in ("curling_up", "top", "returning_down"):
+            return "up"
+        return "down"
 
-        return True, duration, avg_speed, classification, quality, feedback
-
-    # ---------------------------------------------------------------
     def update(
         self,
         landmarks,
@@ -430,6 +385,7 @@ class ArmCurlAnalyzer:
         equipment_detections=None,
         equipment_detector_ready: bool = False,
         equipment_detector: EquipmentDetector | None = None,
+        pose_fresh: bool = True,
     ) -> dict[str, Any]:
         t = timestamp_ms / 1000.0
         if self.session_start_time is None:
@@ -438,13 +394,15 @@ class ArmCurlAnalyzer:
 
         response: dict[str, Any] = {
             "side": self.side,
-            "pose_detected": False,
-            "angle": None,
-            "smoothed_angle": None,
-            "angle_velocity": None,
-            "stage": self.stage,
-            "movement": self.movement,
+            "pose_detected": landmarks is not None,
+            "pose_fresh": bool(pose_fresh),
+            "angle": self.raw_angle,
+            "smoothed_angle": self.smoothed_angle,
+            "angle_velocity": self.angle_velocity,
+            "stage": self._stage_for_output(),
+            "rep_phase": self.phase,
             "movement_detected": False,
+            "movement_direction": "stationary",
             "rep_count": self.rep_count,
             "good_reps": self.good_reps,
             "flawed_reps": self.flawed_reps,
@@ -469,132 +427,152 @@ class ArmCurlAnalyzer:
             "equipment_status": equipment_detector.status if equipment_detector else {},
             "equipment_detected": False,
             "equipment_gate_active": False,
-            "equipment_gate_mode": "inactive",
+            "equipment_gate_state": "missing",
             "equipment_detection": None,
-            "no_dumbbell": equipment_detector_ready,
+            "equipment_last_hit_age_ms": None,
+            "equipment_confidence": None,
+            "equipment_evidence_hits": 0,
+            "no_dumbbell": False,
             "dumbbell_detector_error": None,
             "elapsed_time": round(elapsed, 2),
         }
 
-        if not equipment_detector_ready:
-            self._dumbbell_gate.close()
-            self._reset_active_rep()
-            response["dumbbell_detector_error"] = (
-                equipment_detector.status.get(EQUIPMENT_KEY, {}).get("error")
-                if equipment_detector
-                else None
-            )
-            response["feedback"] = MODEL_MISSING_MESSAGE
-            return response
-
         if landmarks is None:
-            # Don't manufacture movement out of missing pose data. The
-            # equipment latch remains alive, but the arm state is untouched.
-            _, grace = self._dumbbell_gate.update(None, t)
-            response["equipment_gate_active"] = self._dumbbell_gate.active
-            response["equipment_gate_mode"] = "grace" if grace else "inactive"
-            response["no_dumbbell"] = not self._dumbbell_gate.active
-            response["equipment_detection"] = self._dumbbell_gate.last_detection
-            response["equipment_detected"] = self._dumbbell_gate.last_detection is not None
-            response["weight_detected"] = self._dumbbell_gate.last_detection is not None
-            response["weight_label"] = (
-                self._dumbbell_gate.last_detection.get("label")
-                if self._dumbbell_gate.last_detection
-                else None
-            )
+            # The pose engine may be holding a previous frame internally, but
+            # when it returns None there is no safe angle to score.
+            if not self.equipment_gate.active:
+                self.phase = "waiting_for_dumbbell"
+            response["stage"] = self._stage_for_output()
+            if not equipment_detector_ready:
+                response["feedback"] = "Dumbbell detector unavailable — counting is disabled."
+            else:
+                response["feedback"] = "No person detected — step into frame."
+            return response
+
+        try:
+            shoulder = landmarks[self.shoulder_idx]
+            elbow = landmarks[self.elbow_idx]
+            wrist = landmarks[self.wrist_idx]
+            hip = landmarks[self.hip_idx]
+            opp_shoulder = landmarks[self.opp_shoulder_idx]
+            opp_hip = landmarks[self.opp_hip_idx]
+        except (IndexError, TypeError):
+            response["pose_detected"] = False
+            response["feedback"] = "Pose landmarks are incomplete — reposition in frame."
+            return response
+
+        if not _visible((shoulder, elbow, wrist)):
+            response["low_visibility"] = True
+            response["pose_detected"] = True
+            response["angle"] = self.raw_angle
+            response["smoothed_angle"] = self.smoothed_angle
+            response["stage"] = self._stage_for_output()
+            response["rep_phase"] = self.phase
             response["feedback"] = (
-                NO_EQUIPMENT_MESSAGE.format(side=self.side)
-                if not self._dumbbell_gate.active
-                else "Keep your arm in view — tracking your movement."
+                f"Can't see your {self.side} arm clearly — keep the arm inside the camera view."
             )
             return response
 
-        shoulder = landmarks[self.shoulder_idx]
-        elbow = landmarks[self.elbow_idx]
-        wrist = landmarks[self.wrist_idx]
-        hip = landmarks[self.hip_idx]
-        opp_shoulder = landmarks[self.opp_shoulder_idx]
-        opp_hip = landmarks[self.opp_hip_idx]
+        body_scale = _body_scale(landmarks)
+        detections = (equipment_detections or {}).get(EQUIPMENT_KEY, [])
 
-        # -------------------------------------------------------------
-        # Dumbbell association happens BEFORE rep logic.
-        # -------------------------------------------------------------
-        equipment_for_hand = (equipment_detections or {}).get(EQUIPMENT_KEY, [])
-        weight_hit = _equipment_in_hand(
-            equipment_detector,
-            EQUIPMENT_KEY,
-            equipment_for_hand,
-            wrist,
-            elbow,
+        gate_snapshot = self.equipment_gate.update(
+            timestamp_s=t,
+            wrist=wrist,
+            detections=detections,
+            detector=equipment_detector,
+            detector_ready=equipment_detector_ready,
+            body_scale=body_scale,
         )
-        detected_now, grace_active = self._dumbbell_gate.update(weight_hit, t)
-        equipment_active = self._dumbbell_gate.active
 
-        response["equipment_detected"] = detected_now
-        response["equipment_gate_active"] = equipment_active
-        response["equipment_gate_mode"] = (
-            "detected" if detected_now else "grace" if grace_active else "inactive"
+        response.update(
+            {
+                "equipment_detected": bool(gate_snapshot["current_hit"]),
+                "equipment_gate_active": bool(gate_snapshot["active"]),
+                "equipment_gate_state": gate_snapshot["state"],
+                "equipment_detection": gate_snapshot["detection"],
+                "equipment_last_hit_age_ms": gate_snapshot["last_hit_age_ms"],
+                "equipment_confidence": gate_snapshot["last_confidence"],
+                "equipment_evidence_hits": gate_snapshot["rep_evidence_hits"],
+                "weight_detected": bool(gate_snapshot["active"]),
+                "weight_label": (
+                    gate_snapshot["detection"].get("label")
+                    if gate_snapshot["detection"]
+                    else None
+                ),
+                "no_dumbbell": not gate_snapshot["active"],
+            }
         )
-        response["equipment_detection"] = (
-            weight_hit if weight_hit is not None else self._dumbbell_gate.last_detection
-            if equipment_active
-            else None
-        )
-        response["weight_detected"] = equipment_active
-        response["weight_label"] = (
-            response["equipment_detection"].get("label")
-            if response["equipment_detection"]
-            else None
-        )
-        response["no_dumbbell"] = not equipment_active
 
-        # -------------------------------------------------------------
-        # Pose visibility / elbow angle
-        # -------------------------------------------------------------
-        if not _arm_visible(shoulder, elbow, wrist):
-            response["pose_detected"] = True
-            response["low_visibility"] = True
-            response["angle"] = self.last_angle
-            response["smoothed_angle"] = self.smoothed_angle
-            response["stage"] = self.stage
-            response["movement"] = self.movement
-            response["feedback"] = (
-                NO_EQUIPMENT_MESSAGE.format(side=self.side)
-                if not equipment_active
-                else f"Can't see your {self.side} arm clearly — keep the elbow and wrist in view."
+        # A hard equipment loss cancels an in-progress rep. A short grace
+        # period (handled inside the gate) is allowed for normal YOLO misses.
+        if not gate_snapshot["active"]:
+            if self.phase not in ("waiting_for_dumbbell", "waiting_for_down"):
+                self._cancel_attempt()
+            else:
+                self.phase = "waiting_for_dumbbell"
+            response["stage"] = self._stage_for_output()
+            response["rep_phase"] = self.phase
+            if not equipment_detector_ready:
+                response["feedback"] = (
+                    "Dumbbell detector unavailable — Bicep Curl counting is disabled."
+                )
+            else:
+                response["feedback"] = (
+                    f"No dumbbell detected near your {self.side} hand — pick it up to start counting."
+                )
+            return response
+
+        # Use held MediaPipe landmarks for visual continuity but NEVER let a
+        # held frame create a state transition or count a rep. This removes a
+        # subtle source of hallucinated movement around temporary pose misses.
+        if not pose_fresh:
+            response.update(
+                {
+                    "angle": self.raw_angle,
+                    "smoothed_angle": self.smoothed_angle,
+                    "angle_velocity": 0.0,
+                    "stage": self._stage_for_output(),
+                    "rep_phase": self.phase,
+                    "feedback": "Tracking recovered — continuing from the last trusted pose.",
+                }
             )
             return response
 
         raw_angle = _angle_deg(shoulder, elbow, wrist)
-        self._angle_history.append(raw_angle)
-        self.smoothed_angle = float(sorted(self._angle_history)[len(self._angle_history) // 2])
+        self.raw_angle = raw_angle
+        self.raw_angle_history.append(raw_angle)
+        self.angle_samples.append(raw_angle)
+        median_angle = _median(self.angle_samples)
+        if self.smoothed_angle is None:
+            self.smoothed_angle = median_angle
+        else:
+            self.smoothed_angle = (
+                EMA_ALPHA * median_angle + (1.0 - EMA_ALPHA) * self.smoothed_angle
+            )
 
-        angle_velocity = None
-        angle_delta = 0.0
-        dt = None
+        velocity = 0.0
         if self.last_angle is not None and self.last_timestamp_s is not None:
             dt = t - self.last_timestamp_s
-            if dt > 0:
-                angle_delta = self.smoothed_angle - self.last_angle
-                angle_velocity = angle_delta / dt
+            if dt > 0.001:
+                velocity = (self.smoothed_angle - self.last_angle) / dt
+        self.angle_velocity = velocity
 
-        movement_detected = abs(angle_delta) >= MOVEMENT_DELTA_DEG and equipment_active
-
-        # Per-frame output values. Keep them initialized even when the
-        # equipment gate is inactive so the response contract stays stable.
-        rep_completed = False
-        rep_duration = None
-        rep_avg_speed = None
-        rep_class = None
-        rep_form_quality = None
-        feedback = None
-
-        # -------------------------------------------------------------
-        # Posture metrics / calibration (doesn't gate counting).
-        # -------------------------------------------------------------
-        torso_visible = all(
-            _visible(p, 0.30) for p in (hip, opp_shoulder, opp_hip)
+        movement = abs(velocity) >= MIN_DIRECTION_SPEED_DEG_S or (
+            self.last_angle is not None and abs(self.smoothed_angle - self.last_angle) >= 1.5
         )
+        if velocity < -MIN_DIRECTION_SPEED_DEG_S:
+            direction = "curling_up"
+        elif velocity > MIN_DIRECTION_SPEED_DEG_S:
+            direction = "returning_down"
+        else:
+            direction = "stationary"
+        response["movement_detected"] = movement
+        response["movement_direction"] = direction
+
+        torso_visible = _visible((hip, opp_shoulder, opp_hip))
+        issues: list[str] = []
+        messages: list[str] = []
 
         elbow_flare = torso_lean = shoulder_offset = torso_length = None
         if torso_visible:
@@ -603,18 +581,16 @@ class ArmCurlAnalyzer:
             mid_hip = _midpoint(hip, opp_hip)
             vertical_ref = _Point(mid_hip.x, mid_hip.y - 1.0)
             torso_lean = _angle_deg(vertical_ref, mid_hip, mid_shoulder)
-            torso_length = math.hypot(shoulder.x - hip.x, shoulder.y - hip.y) or 1e-6
+            torso_length = _distance(shoulder, hip)
             shoulder_offset = hip.y - shoulder.y
 
-            if equipment_active and self.stage == "down" and not self.calibrated:
+            if self.phase in ("waiting_for_down", "down") and not self.calibrated:
                 self._calib_samples.append(
-                    (elbow_flare, torso_lean, shoulder_offset, torso_length)
+                    (elbow_flare, torso_lean, shoulder_offset, max(torso_length, 1e-6))
                 )
                 if len(self._calib_samples) >= CALIBRATION_FRAMES:
                     self._finish_calibration()
 
-        issues: list[str] = []
-        messages: list[str] = []
         if self.calibrated and torso_visible:
             if (
                 elbow_flare - self._baseline_elbow_flare > ELBOW_FLARE_DELTA_DEG
@@ -622,190 +598,195 @@ class ArmCurlAnalyzer:
             ):
                 issues.append("elbow_flare")
                 messages.append(
-                    f"Pin your {self.side} elbow to your side — it's drifting away from your body."
+                    f"Keep your {self.side} elbow closer to your side."
                 )
 
             if abs(torso_lean - self._baseline_torso_lean) > TORSO_LEAN_DELTA_DEG:
                 issues.append("torso_sway")
-                messages.append("Keep your torso steady — don't swing your body for momentum.")
+                messages.append("Keep your torso steady and avoid swinging.")
 
             normalized_shrug = (
                 shoulder_offset - self._baseline_shoulder_offset
             ) / self._baseline_torso_length
             if normalized_shrug > SHOULDER_SHRUG_RATIO:
                 issues.append("shoulder_shrug")
-                messages.append(
-                    f"Relax your {self.side} shoulder — don't shrug it toward your ear."
-                )
+                messages.append(f"Relax your {self.side} shoulder.")
 
-        # -------------------------------------------------------------
-        # Equipment is a HARD prerequisite.
-        # No active gate => absolutely no movement state transition.
-        # -------------------------------------------------------------
-        if not equipment_active:
-            self._reset_active_rep()
-            self.movement = "no_dumbbell"
-        else:
-            # Start / maintain the adaptive extension reference.
-            if self._extension_angle is None:
-                self._extension_angle = self.smoothed_angle
-            elif self.stage == "down":
-                # Slowly move the reference upward when a more extended arm is
-                # observed, but don't chase downward motion once a rep starts.
-                self._extension_angle = max(
-                    self._extension_angle,
-                    self.smoothed_angle,
-                )
-                self._extension_angle = min(self._extension_angle, 180.0)
+        angle = float(self.smoothed_angle)
+        raw = float(raw_angle)
 
-            start_threshold = self._adaptive_start_threshold()
-            return_threshold = self._return_threshold()
-            # ---------------------- DOWN -> UP ------------------------
-            if self.stage == "down":
-                self.movement = "curling_up" if angle_velocity is not None and angle_velocity < -10.0 else (
-                    "moving" if movement_detected else "stationary"
-                )
+        # Raw-angle threshold helpers avoid latency from smoothing. Two recent
+        # raw observations must agree before a threshold transition is made.
+        top_raw_confirmed = sum(1 for v in list(self.raw_angle_history)[-3:] if v <= TOP_ANGLE) >= 1
+        top_exit_raw_confirmed = sum(1 for v in list(self.raw_angle_history)[-3:] if v >= TOP_EXIT_ANGLE) >= 1
+        return_raw_confirmed = sum(1 for v in list(self.raw_angle_history)[-3:] if v >= RETURN_ANGLE) >= 1
+        start_raw_confirmed = sum(1 for v in list(self.raw_angle_history)[-3:] if v <= START_CURL_ANGLE) >= 2
 
-                excursion_from_extension = (
-                    self._extension_angle - self.smoothed_angle
-                    if self._extension_angle is not None
-                    else 0.0
-                )
+        # ----------------------- Movement state machine -------------------
+        if self.phase == "waiting_for_dumbbell":
+            if angle >= DOWN_READY_ANGLE:
+                self.phase = "down"
+                self.rep_down_anchor = angle
+            else:
+                self.phase = "waiting_for_down"
 
-                if excursion_from_extension >= START_FLEXION_DELTA_DEG and self.smoothed_angle <= start_threshold:
-                    self.stage = "up"
-                    self.movement = "curling_up"
-                    self.rep_start_time = t
-                    self._rep_min_angle = self.smoothed_angle
-                    self._rep_max_angle = self._extension_angle
-                    self._rep_angle_acc = 0.0
-                    self._attempt_started_at = t
-                    self._attempt_flagged = False
-                    self._current_rep_issues = set()
+        elif self.phase == "waiting_for_down":
+            if angle >= DOWN_READY_ANGLE:
+                self.phase = "down"
+                self.rep_down_anchor = angle
 
-            # ------------------------ UP state ------------------------
-            elif self.stage == "up":
-                self.movement = "curling_up" if angle_velocity is not None and angle_velocity < -10.0 else (
-                    "lowering" if angle_velocity is not None and angle_velocity > 10.0 else "moving"
-                )
+        elif self.phase == "down":
+            self.rep_down_anchor = max(self.rep_down_anchor or angle, angle)
+            excursion_from_down = (self.rep_down_anchor or angle) - angle
+            if (angle <= START_CURL_ANGLE or (start_raw_confirmed and velocity <= 3.0)) and excursion_from_down >= 15.0:
+                self.phase = "curling_up"
+                self.rep_start_time = t
+                self.rep_min_angle = angle
+                self.rep_angle_travel = 0.0
+                self.rep_direction_frames = 1 if velocity < 0 else 0
+                self._current_rep_issues = set()
+                self.equipment_gate.start_rep(t)
 
-                if self._rep_min_angle is None or self.smoothed_angle < self._rep_min_angle:
-                    self._rep_min_angle = self.smoothed_angle
-                if self._rep_max_angle is None or self.smoothed_angle > self._rep_max_angle:
-                    self._rep_max_angle = self.smoothed_angle
+        elif self.phase == "curling_up":
+            self.rep_min_angle = min(self.rep_min_angle if self.rep_min_angle is not None else raw, raw)
+            if self.last_angle is not None:
+                self.rep_angle_travel += abs(angle - self.last_angle)
+            if velocity < -MIN_DIRECTION_SPEED_DEG_S:
+                self.rep_direction_frames += 1
 
-                if self.last_angle is not None:
-                    self._rep_angle_acc += abs(self.smoothed_angle - self.last_angle)
+            if angle <= TOP_ANGLE or top_raw_confirmed:
+                self.phase = "top"
+            elif angle > START_CURL_ANGLE + 12 and velocity > MIN_DIRECTION_SPEED_DEG_S:
+                # The person started but reversed before reaching the top.
+                self.partial_rep_count += 1
+                self.phase = "down"
+                self.rep_min_angle = None
+                self.rep_start_time = None
+                self.equipment_gate.finish_rep()
+
+        elif self.phase == "top":
+            self.rep_min_angle = min(self.rep_min_angle if self.rep_min_angle is not None else raw, raw)
+            if self.last_angle is not None:
+                self.rep_angle_travel += abs(angle - self.last_angle)
+            if (angle >= TOP_EXIT_ANGLE or top_exit_raw_confirmed) and velocity >= 0:
+                self.phase = "returning_down"
+            self._current_rep_issues.update(issues)
+
+        elif self.phase == "returning_down":
+            self.rep_min_angle = min(self.rep_min_angle if self.rep_min_angle is not None else raw, raw)
+            if self.last_angle is not None:
+                self.rep_angle_travel += abs(angle - self.last_angle)
+
+            if angle <= TOP_ANGLE + 2 or raw <= TOP_ANGLE:
+                self.phase = "top"
+            elif angle >= RETURN_ANGLE or return_raw_confirmed:
                 self._current_rep_issues.update(issues)
+                rep_duration = (
+                    t - self.rep_start_time if self.rep_start_time is not None else None
+                )
+                min_angle = self.rep_min_angle if self.rep_min_angle is not None else angle
+                down_anchor = self.rep_down_anchor if self.rep_down_anchor is not None else angle
+                range_of_motion = max(0.0, down_anchor - min_angle)
 
-                # Partial rep coaching: dipped meaningfully and then bounced
-                # upward without completing a valid curl cycle.
-                if (
-                    not self._attempt_flagged
-                    and self._rep_min_angle is not None
-                    and self._extension_angle is not None
-                    and self.smoothed_angle - self._rep_min_angle > PARTIAL_REP_BOUNCE_DEG
-                    and self._rep_min_angle > MIN_START_ANGLE_DEG + PARTIAL_REP_MARGIN_DEG
-                    and self._extension_angle - self._rep_min_angle > PARTIAL_REP_MIN_DESCENT_DEG
-                ):
-                    self._attempt_flagged = True
-                    self.partial_rep_count += 1
-                    feedback = (
-                        f"Curl a little higher — you stopped around {self._rep_min_angle:.0f}°."
+                # Crucially, duration is NOT a rejection criterion. The user
+                # asked for a counter that counts valid movement reliably;
+                # tempo is reported rather than used to silently discard reps.
+                movement_valid = (
+                    min_angle <= TOP_ANGLE + 2.0
+                    and range_of_motion >= MIN_REP_RANGE
+                    and self.rep_direction_frames >= 1
+                )
+                equipment_valid = self.equipment_gate.can_complete_rep(t)
+
+                if movement_valid and equipment_valid:
+                    self.rep_count += 1
+                    rep_completed = True
+                    rep_class = self._classify_tempo(rep_duration)
+                    rep_form_quality = (
+                        "needs_improvement" if self._current_rep_issues else "good"
                     )
+                    if self._current_rep_issues:
+                        self.flawed_reps += 1
+                    else:
+                        self.good_reps += 1
+                elif movement_valid and not equipment_valid:
+                    # Do not hallucinate a rep just because the pose movement
+                    # was correct. The equipment evidence was insufficient.
+                    feedback = "Movement detected, but I need fresh dumbbell evidence before counting the rep."
+                else:
+                    feedback = "Keep the curl controlled through the full range of motion."
 
-                # Complete only after the arm comes back toward the user's
-                # learned extension. This keeps the cycle robust while allowing
-                # different camera angles and body proportions.
-                if self.smoothed_angle >= return_threshold:
-                    
-                    completed, duration, avg_speed, classification, quality, rep_feedback = (
-                        self._register_completed_rep(t, list(self._current_rep_issues), self._rep_angle_acc)
-                    )
-                    rep_duration = duration
-                    rep_avg_speed = avg_speed
-                    rep_class = classification
-                    rep_form_quality = quality
+                if rep_completed:
+                    feedback = f"Rep {self.rep_count} counted."
+                    if rep_class == "slow":
+                        feedback = f"Rep {self.rep_count} counted — nice and controlled."
+                    elif rep_class == "fast":
+                        feedback = f"Rep {self.rep_count} counted — keep the movement controlled."
+                    if rep_form_quality == "needs_improvement":
+                        feedback += " Watch your form."
 
-                    if completed:
-                        rep_completed = True
-                        feedback = rep_feedback
+                response["rep_duration"] = rep_duration
+                response["rep_avg_speed"] = (
+                    self.rep_angle_travel / rep_duration
+                    if rep_duration and rep_duration > 0
+                    else None
+                )
+                response["rep_classification"] = rep_class
+                response["rep_form_quality"] = rep_form_quality
+                response["rep_completed"] = rep_completed
 
-                    # Whether valid or not, this arm is now back in its down
-                    # cycle. A failed attempt will not accidentally count on the
-                    # next frame.
-                    self._reset_active_rep()
+                # Reset the attempt regardless of whether it counted, so the
+                # next rep cannot inherit stale state.
+                self.rep_start_time = None
+                self.rep_min_angle = None
+                self.rep_angle_travel = 0.0
+                self.rep_direction_frames = 0
+                self._current_rep_issues = set()
+                self.equipment_gate.finish_rep()
+                self.phase = "down"
+                self.rep_down_anchor = max(angle, DOWN_READY_ANGLE)
 
-                    # Don't lower the extension reference after a completed
-                    # cycle. The observed return angle is useful as a stable
-                    # personal baseline for the next repetition.
-                    if self.smoothed_angle is not None:
-                        self._extension_angle = max(
-                            self._extension_angle or self.smoothed_angle,
-                            self.smoothed_angle,
-                        )
-                    self.movement = "completed" if rep_completed else "moving"
+        if self.phase in ("curling_up", "top", "returning_down"):
+            self._current_rep_issues.update(issues)
 
-                    if not rep_completed and feedback is None:
-                        if rep_duration is not None and rep_duration < MIN_REP_DURATION:
-                            feedback = "Too fast — control the curl."
-                        elif rep_duration is not None and rep_duration > MAX_REP_DURATION:
-                            feedback = "That curl took too long — keep a steady rhythm."
-                        else:
-                            feedback = "Not enough range of motion — curl higher and return under control."
-
-            if self.stage == "down" and movement_detected and self.movement == "stationary":
-                self.movement = "moving"
-
-            # If a real dumbbell is actively associated, surface the live form
-            # feedback even when it isn't a rep-completion event.
-            if feedback is None and messages:
-                feedback = messages[0]
-
-        # -------------------------------------------------------------
-        self.last_angle = self.smoothed_angle
+        self.last_angle = angle
         self.last_timestamp_s = t
 
-        if not equipment_active:
-            feedback = NO_EQUIPMENT_MESSAGE.format(side=self.side)
-        elif feedback is None and messages:
-            feedback = messages[0]
-        elif feedback is None and movement_detected:
-            feedback = "Good — keep curling with a controlled movement."
+        if response.get("feedback") is None:
+            if messages and issues:
+                response["feedback"] = messages[0]
+            elif not gate_snapshot["active"]:
+                response["feedback"] = (
+                    f"No dumbbell detected near your {self.side} hand — pick it up to start counting."
+                )
+            elif self.phase == "down" and movement:
+                response["feedback"] = "Ready — curl the dumbbell up."
+            else:
+                response["feedback"] = None
 
         response.update(
             {
                 "pose_detected": True,
-                "angle": round(raw_angle, 2),
-                "smoothed_angle": round(self.smoothed_angle, 2),
-                "angle_velocity": round(angle_velocity, 2) if angle_velocity is not None else None,
-                "stage": self.stage,
-                "movement": self.movement,
-                "movement_detected": movement_detected,
+                "pose_fresh": True,
+                "angle": raw_angle,
+                "smoothed_angle": angle,
+                "angle_velocity": velocity,
+                "stage": self._stage_for_output(),
+                "rep_phase": self.phase,
                 "rep_count": self.rep_count,
                 "good_reps": self.good_reps,
                 "flawed_reps": self.flawed_reps,
                 "session_complete": self._is_complete(),
-                "rep_completed": rep_completed if equipment_active else False,
-                "rep_duration": round(rep_duration, 3) if rep_duration is not None else None,
-                "rep_avg_speed": round(rep_avg_speed, 2) if rep_avg_speed is not None else None,
-                "rep_classification": rep_class,
-                "rep_form_quality": rep_form_quality,
                 "calibrated": self.calibrated,
                 "posture_ok": len(issues) == 0,
                 "posture_issues": issues,
                 "posture_messages": messages,
-                "feedback": feedback,
-                "curl_range_reference": round(self._extension_angle, 2) if self._extension_angle is not None else None,
-                "curl_min_angle": round(self._rep_min_angle, 2) if self._rep_min_angle is not None else None,
             }
         )
         return response
 
 
 class SingleArmCurlSession:
-    """Single-arm bicep-curl session."""
-
     def __init__(
         self,
         side: str,
@@ -813,13 +794,7 @@ class SingleArmCurlSession:
         target_sets: int = 1,
         set_number: int = 1,
     ):
-        self.engine = PoseEngine(
-            min_detection_confidence=0.45,
-            min_presence_confidence=0.45,
-            min_tracking_confidence=0.45,
-            min_average_visibility=0.30,
-            enable_jump_rejection=False,
-        )
+        self.engine = PoseEngine()
         self.equipment = EquipmentDetector(EQUIPMENT_EXERCISE_KEY)
         self.analyzer = ArmCurlAnalyzer(side, target_reps)
         self.target_sets = max(1, target_sets)
@@ -827,8 +802,19 @@ class SingleArmCurlSession:
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
         landmarks = self.engine.detect(frame, timestamp_ms)
+        pose_fresh = not bool(getattr(self.engine, "last_frame_was_held", False))
+
+        focus_points = []
+        if landmarks is not None:
+            idx = self.analyzer.wrist_idx
+            wrist = landmarks[idx]
+            if _visible((wrist,)):
+                focus_points.append((float(wrist.x), float(wrist.y)))
+
         equipment_detections = (
-            self.equipment.detect(frame) if self.equipment.required_equipment else {}
+            self.equipment.detect(frame, focus_points=focus_points)
+            if self.equipment.required_equipment
+            else {}
         )
         result = self.analyzer.update(
             landmarks,
@@ -836,40 +822,104 @@ class SingleArmCurlSession:
             equipment_detections,
             equipment_detector_ready=self.equipment.ready,
             equipment_detector=self.equipment,
+            pose_fresh=pose_fresh,
         )
 
-        result["equipment_detector_loaded"] = self.equipment.ready
-        result["required_equipment"] = self.equipment.required_equipment
-        result["equipment_status"] = self.equipment.status
-        result["equipment_detections"] = equipment_detections
-
-        dumbbell_status = self.equipment.status.get(EQUIPMENT_KEY, {})
-        result["dumbbell_model_classes"] = dumbbell_status.get("classes", [])
-        result["dumbbell_detector_error"] = dumbbell_status.get("error")
-        result["dumbbell_model_path"] = dumbbell_status.get("model_path")
-        result["dumbbell_model_loaded"] = dumbbell_status.get("loaded", False)
-        result["landmarks"] = PoseEngine.landmarks_to_json(landmarks) if landmarks else []
-        result["yolo_detections"] = equipment_detections.get(EQUIPMENT_KEY, [])
-
-        result["set_number"] = self.set_number
-        result["target_sets"] = self.target_sets
+        equipment_status = self.equipment.status
+        dumbbell_status = equipment_status.get(EQUIPMENT_KEY, {})
+        result.update(
+            {
+                "equipment_detector_loaded": self.equipment.ready,
+                "required_equipment": self.equipment.required_equipment,
+                "equipment_status": equipment_status,
+                "equipment_detections": equipment_detections,
+                "dumbbell_model_classes": dumbbell_status.get("classes", []),
+                "dumbbell_detector_error": dumbbell_status.get("error"),
+                "dumbbell_model_path": dumbbell_status.get("model_path"),
+                "dumbbell_model_loaded": dumbbell_status.get("loaded", False),
+                "landmarks": PoseEngine.landmarks_to_json(landmarks) if landmarks else [],
+                "yolo_detections": equipment_detections.get(EQUIPMENT_KEY, []),
+                "set_number": self.set_number,
+                "target_sets": self.target_sets,
+            }
+        )
         result["exercise_complete"] = bool(
             result["session_complete"] and self.set_number >= self.target_sets
         )
         return result
 
     def close(self):
-        self.analyzer._dumbbell_gate.close()
         self.engine.close()
         self.equipment.close()
 
 
-class BothArmCurlSession:
-    """Both-arm bicep-curl session.
+def _association_score(detection: dict[str, Any], wrist) -> float:
+    if detection is None:
+        return float("inf")
+    box = detection.get("box", {})
+    px, py = float(wrist.x), float(wrist.y)
+    dx = max(box.get("x1", 0.0) - px, 0.0, px - box.get("x2", 0.0))
+    dy = max(box.get("y1", 0.0) - py, 0.0, py - box.get("y2", 0.0))
+    distance = math.hypot(dx, dy)
+    inside = (
+        box.get("x1", 0.0) <= px <= box.get("x2", 0.0)
+        and box.get("y1", 0.0) <= py <= box.get("y2", 0.0)
+    )
+    return distance - (0.05 if inside else 0.0) - 0.03 * float(detection.get("confidence", 0.0))
 
-    Each arm has its own dumbbell gate and movement state. The combined count is
-    `min(left, right)` so one arm can't inflate a bilateral set.
-    """
+
+def _allocate_both_arm_dumbbells(detections, left_wrist, right_wrist, detector, body_scale):
+    """Assign current-frame dumbbell detections to wrists without double use."""
+    if not detections:
+        return [], []
+
+    left_hit = equipment_is_associated(
+        detector, EQUIPMENT_KEY, detections, left_wrist, body_scale=body_scale
+    )
+    right_hit = equipment_is_associated(
+        detector, EQUIPMENT_KEY, detections, right_wrist, body_scale=body_scale
+    )
+
+    if left_hit is None:
+        left_detections = []
+    else:
+        left_detections = [left_hit]
+
+    if right_hit is None:
+        right_detections = []
+    else:
+        right_detections = [right_hit]
+
+    if left_hit is not None and right_hit is not None:
+        left_id = int(left_hit.get("detection_index", -1))
+        right_id = int(right_hit.get("detection_index", -2))
+        if left_id == right_id:
+            if _association_score(left_hit, left_wrist) <= _association_score(right_hit, right_wrist):
+                right_alt = equipment_is_associated(
+                    detector,
+                    EQUIPMENT_KEY,
+                    detections,
+                    right_wrist,
+                    body_scale=body_scale,
+                    exclude_detection_ids={left_id},
+                )
+                right_detections = [right_alt] if right_alt is not None else []
+            else:
+                left_alt = equipment_is_associated(
+                    detector,
+                    EQUIPMENT_KEY,
+                    detections,
+                    left_wrist,
+                    body_scale=body_scale,
+                    exclude_detection_ids={right_id},
+                )
+                left_detections = [left_alt] if left_alt is not None else []
+
+    return left_detections, right_detections
+
+
+class BothArmCurlSession:
+    """Both-arm session using one pose inference and unique dumbbell assignment."""
 
     def __init__(
         self,
@@ -877,106 +927,95 @@ class BothArmCurlSession:
         target_sets: int = 1,
         set_number: int = 1,
     ):
-        self.engine = PoseEngine(
-            min_detection_confidence=0.45,
-            min_presence_confidence=0.45,
-            min_tracking_confidence=0.45,
-            min_average_visibility=0.30,
-            enable_jump_rejection=False,
-        )
+        self.engine = PoseEngine()
         self.equipment = EquipmentDetector(EQUIPMENT_EXERCISE_KEY)
         self.left = ArmCurlAnalyzer("left", target_reps)
         self.right = ArmCurlAnalyzer("right", target_reps)
         self.target_reps = target_reps
         self.target_sets = max(1, target_sets)
         self.set_number = max(1, min(set_number, self.target_sets))
-
         self.combined_rep_count = 0
         self.combined_good_reps = 0
         self.combined_flawed_reps = 0
-        self._last_left_quality: Optional[str] = None
-        self._last_right_quality: Optional[str] = None
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
         landmarks = self.engine.detect(frame, timestamp_ms)
+        pose_fresh = not bool(getattr(self.engine, "last_frame_was_held", False))
+
+        focus_points = []
+        left_wrist = right_wrist = None
+        if landmarks is not None:
+            left_wrist = landmarks[LEFT_WRIST]
+            right_wrist = landmarks[RIGHT_WRIST]
+            if _visible((left_wrist,)):
+                focus_points.append((float(left_wrist.x), float(left_wrist.y)))
+            if _visible((right_wrist,)):
+                focus_points.append((float(right_wrist.x), float(right_wrist.y)))
+
         equipment_detections = (
-            self.equipment.detect(frame) if self.equipment.required_equipment else {}
+            self.equipment.detect(frame, focus_points=focus_points)
+            if self.equipment.required_equipment
+            else {}
         )
+
+        current_detections = equipment_detections.get(EQUIPMENT_KEY, [])
+        body_scale = _body_scale(landmarks)
+        left_dets = right_dets = []
+        if left_wrist is not None and right_wrist is not None:
+            left_dets, right_dets = _allocate_both_arm_dumbbells(
+                current_detections,
+                left_wrist,
+                right_wrist,
+                self.equipment,
+                body_scale,
+            )
 
         left_result = self.left.update(
             landmarks,
             timestamp_ms,
-            equipment_detections,
+            {EQUIPMENT_KEY: left_dets},
             equipment_detector_ready=self.equipment.ready,
             equipment_detector=self.equipment,
+            pose_fresh=pose_fresh,
         )
         right_result = self.right.update(
             landmarks,
             timestamp_ms,
-            equipment_detections,
+            {EQUIPMENT_KEY: right_dets},
             equipment_detector_ready=self.equipment.ready,
             equipment_detector=self.equipment,
+            pose_fresh=pose_fresh,
         )
-
-        equipment_status = self.equipment.status
-        model_classes = equipment_status.get(EQUIPMENT_KEY, {}).get("classes", [])
-
-        if left_result.get("rep_form_quality"):
-            self._last_left_quality = left_result["rep_form_quality"]
-        if right_result.get("rep_form_quality"):
-            self._last_right_quality = right_result["rep_form_quality"]
 
         new_count = min(left_result["rep_count"], right_result["rep_count"])
         newly_completed = new_count > self.combined_rep_count
+        self.combined_rep_count = max(self.combined_rep_count, new_count)
         if newly_completed:
-            self.combined_rep_count = new_count
-            if "needs_improvement" in (
-                self._last_left_quality,
-                self._last_right_quality,
-            ):
+            if left_result.get("rep_form_quality") == "needs_improvement" or right_result.get(
+                "rep_form_quality"
+            ) == "needs_improvement":
                 self.combined_flawed_reps += 1
             else:
                 self.combined_good_reps += 1
 
         rep_diff = left_result["rep_count"] - right_result["rep_count"]
         sync_ok = abs(rep_diff) <= 1
-
         if not sync_ok:
             lagging = "right" if rep_diff > 0 else "left"
             feedback = f"Move both arms together — your {lagging} arm is falling behind."
         elif newly_completed:
-            feedback = f"Nice, synced rep #{self.combined_rep_count} on both arms!"
+            feedback = f"Nice, synced rep #{self.combined_rep_count}."
         else:
             feedback = left_result.get("feedback") or right_result.get("feedback")
 
-        missing = [
-            r["side"] for r in (left_result, right_result) if r.get("no_dumbbell")
-        ]
-        if not self.equipment.ready:
-            feedback = (
-                equipment_status.get(EQUIPMENT_KEY, {}).get("error")
-                or MODEL_MISSING_MESSAGE
-            )
-        elif missing:
-            feedback = (
-                "No dumbbell detected in your "
-                + " and ".join(missing)
-                + (" hands" if len(missing) > 1 else " hand")
-                + " — please pick up a dumbbell in each hand."
-            )
-
+        equipment_status = self.equipment.status
+        model_classes = equipment_status.get(EQUIPMENT_KEY, {}).get("classes", [])
         session_complete = (
-            self.target_reps is not None
-            and self.combined_rep_count >= self.target_reps
-        )
-        landmarks_json = PoseEngine.landmarks_to_json(landmarks) if landmarks else []
-        exercise_complete = bool(
-            session_complete and self.set_number >= self.target_sets
+            self.target_reps is not None and self.combined_rep_count >= self.target_reps
         )
 
         return {
-            "pose_detected": left_result["pose_detected"]
-            or right_result["pose_detected"],
+            "pose_detected": bool(left_result["pose_detected"] or right_result["pose_detected"]),
             "left_arm": left_result,
             "right_arm": right_result,
             "stage": self._combined_stage(left_result["stage"], right_result["stage"]),
@@ -987,22 +1026,23 @@ class BothArmCurlSession:
             "session_complete": session_complete,
             "set_number": self.set_number,
             "target_sets": self.target_sets,
-            "exercise_complete": exercise_complete,
+            "exercise_complete": bool(session_complete and self.set_number >= self.target_sets),
             "rep_completed": newly_completed,
             "sync_ok": sync_ok,
             "feedback": feedback,
             "elapsed_time": max(left_result["elapsed_time"], right_result["elapsed_time"]),
-            "landmarks": landmarks_json,
-            "yolo_detections": equipment_detections.get(EQUIPMENT_KEY, []),
+            "landmarks": PoseEngine.landmarks_to_json(landmarks) if landmarks else [],
+            "yolo_detections": current_detections,
             "equipment_detections": equipment_detections,
             "required_equipment": self.equipment.required_equipment,
             "equipment_detector_loaded": self.equipment.ready,
             "equipment_status": equipment_status,
-            "no_dumbbell": bool(missing),
+            "no_dumbbell": bool(left_result["no_dumbbell"] or right_result["no_dumbbell"]),
             "dumbbell_required": True,
             "dumbbell_model_loaded": self.equipment.ready,
             "dumbbell_model_classes": model_classes,
             "dumbbell_detector_error": equipment_status.get(EQUIPMENT_KEY, {}).get("error"),
+            "pose_fresh": pose_fresh,
         }
 
     @staticmethod
@@ -1014,7 +1054,5 @@ class BothArmCurlSession:
         return "mixed"
 
     def close(self):
-        self.left._dumbbell_gate.close()
-        self.right._dumbbell_gate.close()
         self.engine.close()
         self.equipment.close()
