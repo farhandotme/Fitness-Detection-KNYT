@@ -41,6 +41,7 @@ instead of silence.
 
 import math
 from typing import Any, Optional
+from src.equipment.detector import EquipmentDetector, equipment_is_associated
 from src.engines.poseEngine import (  # type: ignore
     LEFT_ELBOW,
     LEFT_HIP,
@@ -132,6 +133,25 @@ def _angle_deg(a, b, c) -> float:
     return ang
 
 
+# -------------------------------------------------------------------------
+# Equipment association helpers
+# -------------------------------------------------------------------------
+
+EQUIPMENT_KEY = "dumbbell"
+EQUIPMENT_EXERCISE_KEY = "bicep_curl"
+NO_EQUIPMENT_MESSAGE = (
+    "No {equipment} detected in your {side} hand — please use the required equipment."
+)
+MODEL_MISSING_MESSAGE = (
+    "Required equipment detector is unavailable. Check the backend console. "
+    "The Bicep Curl rep counter is disabled until the detector is loaded."
+)
+
+
+def _equipment_in_hand(detector: EquipmentDetector, equipment: str, detections, wrist):
+    return equipment_is_associated(detector, equipment, detections or [], wrist)
+
+
 class ArmCurlAnalyzer:
     """Stateful bicep-curl rep counter + posture checker for ONE arm."""
 
@@ -208,7 +228,14 @@ class ArmCurlAnalyzer:
         self.calibrated = True
 
     # ---------------------------------------------------------------
-    def update(self, landmarks, timestamp_ms: int) -> dict[str, Any]:
+    def update(
+        self,
+        landmarks,
+        timestamp_ms: int,
+        equipment_detections=None,
+        equipment_detector_ready: bool = False,
+        equipment_detector: EquipmentDetector | None = None,
+    ) -> dict[str, Any]:
         t = timestamp_ms / 1000.0
         if self.session_start_time is None:
             self.session_start_time = t
@@ -237,6 +264,14 @@ class ArmCurlAnalyzer:
             "posture_messages": [],
             "feedback": None,
             "low_visibility": False,
+            "weight_detected": None,
+            "weight_label": None,
+            "dumbbell_required": True,
+            "equipment_detector_loaded": equipment_detector_ready,
+            "required_equipment": [EQUIPMENT_KEY],
+            "equipment_status": equipment_detector.status if equipment_detector else {},
+            "no_dumbbell": False,
+            "dumbbell_detector_error": None,
             "elapsed_time": round(elapsed, 2),
         }
 
@@ -262,6 +297,21 @@ class ArmCurlAnalyzer:
             return response
 
         torso_visible = _visible((hip, opp_shoulder, opp_hip))
+
+        # ---- Equipment gate: the registry decides what Bicep Curl requires ----
+        equipment_for_hand = (equipment_detections or {}).get(EQUIPMENT_KEY, [])
+        weight_hit = (
+            _equipment_in_hand(equipment_detector, EQUIPMENT_KEY, equipment_for_hand, wrist)
+            if equipment_detector_ready and equipment_detector is not None
+            else None
+        )
+        response["equipment_detected"] = bool(weight_hit) if equipment_detector_ready else False
+        response["equipment_name"] = EQUIPMENT_KEY
+        response["equipment_detection"] = weight_hit
+        response["no_dumbbell"] = equipment_detector_ready and weight_hit is None
+        response["weight_detected"] = bool(weight_hit) if equipment_detector_ready else False
+        response["weight_label"] = weight_hit["label"] if weight_hit else None
+        weight_gate_blocked = (not equipment_detector_ready) or weight_hit is None
 
         # ---- elbow angle (drives rep counting) ----
         raw_angle = _angle_deg(shoulder, elbow, wrist)
@@ -362,7 +412,20 @@ class ArmCurlAnalyzer:
 
         # ---- rep state machine ----
         rep_completed = False
-        if self.stage == "down" and self.smoothed_angle < UP_ANGLE:
+        if weight_gate_blocked and self.stage == "up":
+            # A rep that loses the dumbbell is invalid. Do not allow the
+            # following arm extension to count it accidentally.
+            self.stage = "down"
+            self.rep_start_time = None
+            self._rep_angle_acc = 0.0
+            self._current_rep_issues = set()
+            self._attempt_min_angle = None
+            self._attempt_flagged = False
+        elif (
+            self.stage == "down"
+            and self.smoothed_angle < UP_ANGLE
+            and not weight_gate_blocked
+        ):
             self.stage = "up"
             self._current_rep_issues = set()
         elif self.stage == "up" and self.smoothed_angle > DOWN_ANGLE:
@@ -432,6 +495,10 @@ class ArmCurlAnalyzer:
         self.last_angle = self.smoothed_angle
         self.last_timestamp_s = t
 
+        if not equipment_detector_ready:
+            feedback = MODEL_MISSING_MESSAGE
+        elif weight_gate_blocked:
+            feedback = NO_EQUIPMENT_MESSAGE.format(equipment=EQUIPMENT_KEY, side=self.side)
         if feedback is None and messages:
             feedback = messages[0]
 
@@ -481,16 +548,33 @@ class SingleArmCurlSession:
         set_number: int = 1,
     ):
         self.engine = PoseEngine()
+        self.equipment = EquipmentDetector(EQUIPMENT_EXERCISE_KEY)
         self.analyzer = ArmCurlAnalyzer(side, target_reps)
         self.target_sets = max(1, target_sets)
         self.set_number = max(1, min(set_number, self.target_sets))
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
         landmarks = self.engine.detect(frame, timestamp_ms)
-        result = self.analyzer.update(landmarks, timestamp_ms)
-        result["landmarks"] = (
-            PoseEngine.landmarks_to_json(landmarks) if landmarks else []
+        equipment_detections = self.equipment.detect(frame) if self.equipment.required_equipment else {}
+        result = self.analyzer.update(
+            landmarks,
+            timestamp_ms,
+            equipment_detections,
+            equipment_detector_ready=self.equipment.ready,
+            equipment_detector=self.equipment,
         )
+        result["equipment_detector_loaded"] = self.equipment.ready
+        result["required_equipment"] = self.equipment.required_equipment
+        result["equipment_status"] = self.equipment.status
+        result["equipment_detections"] = equipment_detections
+        # Backward-compatible Bicep Curl fields for the current frontend.
+        dumbbell_status = self.equipment.status.get(EQUIPMENT_KEY, {})
+        result["dumbbell_model_classes"] = dumbbell_status.get("classes", [])
+        result["dumbbell_detector_error"] = dumbbell_status.get("error")
+        result["dumbbell_model_path"] = dumbbell_status.get("model_path")
+        result["dumbbell_model_loaded"] = dumbbell_status.get("loaded", False)
+        result["landmarks"] = PoseEngine.landmarks_to_json(landmarks) if landmarks else []
+        result["yolo_detections"] = equipment_detections.get(EQUIPMENT_KEY, [])
 
         # Backend-validated plan progress — frontend just reads these, it
         # never computes them itself.
@@ -503,6 +587,7 @@ class SingleArmCurlSession:
 
     def close(self):
         self.engine.close()
+        self.equipment.close()
 
 
 class BothArmCurlSession:
@@ -520,6 +605,7 @@ class BothArmCurlSession:
         set_number: int = 1,
     ):
         self.engine = PoseEngine()
+        self.equipment = EquipmentDetector(EQUIPMENT_EXERCISE_KEY)
         self.left = ArmCurlAnalyzer("left", target_reps)
         self.right = ArmCurlAnalyzer("right", target_reps)
         self.target_reps = target_reps
@@ -534,8 +620,23 @@ class BothArmCurlSession:
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
         landmarks = self.engine.detect(frame, timestamp_ms)
-        left_result = self.left.update(landmarks, timestamp_ms)
-        right_result = self.right.update(landmarks, timestamp_ms)
+        equipment_detections = self.equipment.detect(frame) if self.equipment.required_equipment else {}
+        left_result = self.left.update(
+            landmarks,
+            timestamp_ms,
+            equipment_detections,
+            equipment_detector_ready=self.equipment.ready,
+            equipment_detector=self.equipment,
+        )
+        right_result = self.right.update(
+            landmarks,
+            timestamp_ms,
+            equipment_detections,
+            equipment_detector_ready=self.equipment.ready,
+            equipment_detector=self.equipment,
+        )
+        equipment_status = self.equipment.status
+        model_classes = equipment_status.get(EQUIPMENT_KEY, {}).get("classes", [])
 
         if left_result.get("rep_form_quality"):
             self._last_left_quality = left_result["rep_form_quality"]
@@ -566,6 +667,19 @@ class BothArmCurlSession:
             feedback = f"Nice, synced rep #{self.combined_rep_count} on both arms!"
         else:
             feedback = left_result.get("feedback") or right_result.get("feedback")
+
+        missing = [
+            r["side"] for r in (left_result, right_result) if r.get("no_dumbbell")
+        ]
+        if not self.equipment.ready:
+            feedback = equipment_status.get(EQUIPMENT_KEY, {}).get("error") or MODEL_MISSING_MESSAGE
+        elif missing:
+            feedback = (
+                "No dumbbell detected in your "
+                + " and ".join(missing)
+                + (" hands" if len(missing) > 1 else " hand")
+                + " — please pick up a dumbbell in each hand."
+            )
 
         session_complete = (
             self.target_reps is not None and self.combined_rep_count >= self.target_reps
@@ -600,6 +714,16 @@ class BothArmCurlSession:
                 left_result["elapsed_time"], right_result["elapsed_time"]
             ),
             "landmarks": landmarks_json,
+            "yolo_detections": equipment_detections.get(EQUIPMENT_KEY, []),
+            "equipment_detections": equipment_detections,
+            "required_equipment": self.equipment.required_equipment,
+            "equipment_detector_loaded": self.equipment.ready,
+            "equipment_status": equipment_status,
+            "no_dumbbell": bool(missing),
+            "dumbbell_required": True,
+            "dumbbell_model_loaded": self.equipment.ready,
+            "dumbbell_model_classes": model_classes,
+            "dumbbell_detector_error": equipment_status.get(EQUIPMENT_KEY, {}).get("error"),
         }
 
     @staticmethod
@@ -612,3 +736,4 @@ class BothArmCurlSession:
 
     def close(self):
         self.engine.close()
+        self.equipment.close()

@@ -5,3 +5,6 @@ __pycache__
 .gitignore
 .python-version
 README.md
+# model weights are supplied by you, not committed by default
+# (remove this line if you want best.pt in git)
+src/weights/*.pt

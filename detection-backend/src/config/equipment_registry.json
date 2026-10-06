@@ -1,0 +1,22 @@
+{
+  "equipment": {
+    "dumbbell": {
+      "model": "src/models/equipment/dumbbell/best.pt",
+      "classes": ["dumbbell", "dumbell", "dumb_bell", "dumb"],
+      "confidence": 0.35,
+      "iou": 0.50,
+      "image_size": 640,
+      "every_n_frames": 2,
+      "association": {
+        "type": "wrist",
+        "padding": 0.35,
+        "extra_tolerance": 0.025
+      }
+    }
+  },
+  "exercises": {
+    "bicep_curl": {
+      "required_equipment": ["dumbbell"]
+    }
+  }
+}
