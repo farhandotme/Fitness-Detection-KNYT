@@ -1,4 +1,5 @@
 import { Router } from "express";
+import multer from "multer";
 import type { Request, Response, NextFunction } from "express";
 import { asyncHandler, requireParam } from "../utils/asyncHandler.js";
 import { AppError } from "../utils/errors.js";
@@ -22,10 +23,17 @@ import { verifyAdminToken, type AdminTokenPayload } from "../utils/jwt.js";
 import {
   createEventImageUploadSignature,
   deleteEventImage,
+  uploadLocalEventImage,
+  MAX_EVENT_IMAGE_BYTES,
 } from "../services/eventImageService.js";
 import { z } from "zod";
 
 export const adminRoutes = Router();
+
+const localEventImageUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_EVENT_IMAGE_BYTES },
+});
 
 export interface AdminRequest extends Request {
   admin?: AdminTokenPayload;
@@ -95,6 +103,17 @@ adminRoutes.post(
   asyncHandler(async (_req, res) => {
     const signature = createEventImageUploadSignature();
     res.json(signature);
+  }),
+);
+
+// POST /api/admin/events/image-upload - local Docker upload path.
+adminRoutes.post(
+  "/events/image-upload",
+  localEventImageUpload.single("file"),
+  asyncHandler(async (req, res) => {
+    if (!req.file) throw AppError.badRequest("No image file provided");
+    const uploaded = await uploadLocalEventImage(req.file.buffer, req.file.mimetype);
+    res.status(201).json(uploaded);
   }),
 );
 
