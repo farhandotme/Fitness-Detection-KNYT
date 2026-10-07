@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { normalizeMediaUrl } from "@/lib/mediaUrl";
 import { Link, useLocation } from "wouter";
 import { AdminShell } from "@/components/admin/AdminShell";
 import { exercises } from "@/config/exercises";
@@ -526,7 +527,7 @@ function EventCard({
         >
           {event.imageUrls?.[0] ? (
             <img
-              src={event.imageUrls[0]}
+              src={normalizeMediaUrl(event.imageUrls[0])}
               alt=""
               className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
             />
@@ -1510,7 +1511,7 @@ function CoverImagesUploader({
             key={url}
             className="relative h-24 rounded-2xl overflow-hidden bg-secondary/40 border border-card-border shadow-inner group"
           >
-            <img src={url} alt="Cover" className="w-full h-full object-cover" />
+            <img src={normalizeMediaUrl(url)} alt="Cover" className="w-full h-full object-cover" />
             <button
               type="button"
               onClick={() => handleRemove(url)}

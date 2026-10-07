@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { normalizeMediaUrl } from "@/lib/mediaUrl";
 
 interface CoverImageCarouselProps {
   images: string[];
@@ -128,7 +129,7 @@ export function CoverImageCarousel({
             className="h-full shrink-0"
           >
             <img
-              src={src}
+              src={normalizeMediaUrl(src)}
               alt={alt}
               draggable={false}
               className={`w-full h-full object-cover ${imgClassName}`}

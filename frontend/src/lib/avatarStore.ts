@@ -73,21 +73,36 @@ export async function uploadAvatarPhoto(file: File): Promise<StoredAvatar> {
   }
 
   const sigRes = await fetch(`${getApiBase()}/api/avatars/signature`, { method: "POST" });
-  if (sigRes.status === 503) {
-    throw new AvatarUploadsDisabledError();
-  }
+  if (sigRes.status === 503) throw new AvatarUploadsDisabledError();
   if (!sigRes.ok) {
     const body = await sigRes.json().catch(() => ({ message: sigRes.statusText }));
     throw new Error(body.message || "Couldn't start the photo upload");
   }
-  const sig = (await sigRes.json()) as {
-    cloudName: string;
-    apiKey: string;
-    timestamp: number;
-    signature: string;
-    publicId: string;
-    transformation: string;
-  };
+
+  const sig = (await sigRes.json()) as
+    | { storage: "local"; uploadUrl: string }
+    | {
+        storage: "cloudinary";
+        cloudName: string;
+        apiKey: string;
+        timestamp: number;
+        signature: string;
+        publicId: string;
+        transformation: string;
+      };
+
+  if (sig.storage === "local") {
+    const form = new FormData();
+    form.append("file", file);
+    const uploadRes = await fetch(`${getApiBase()}${sig.uploadUrl}`, {
+      method: "POST",
+      body: form,
+    });
+    const avatar = await uploadRes.json().catch(() => ({}));
+    if (!uploadRes.ok) throw new Error(avatar.message || "Photo upload failed - please try again");
+    setMyAvatarRecord(avatar as StoredAvatar);
+    return avatar as StoredAvatar;
+  }
 
   const form = new FormData();
   form.append("file", file);
@@ -101,11 +116,8 @@ export async function uploadAvatarPhoto(file: File): Promise<StoredAvatar> {
     method: "POST",
     body: form,
   });
-  if (!uploadRes.ok) {
-    throw new Error("Photo upload failed - please try again");
-  }
+  if (!uploadRes.ok) throw new Error("Photo upload failed - please try again");
   const uploaded = (await uploadRes.json()) as { secure_url: string };
-
   const avatar: StoredAvatar = { url: uploaded.secure_url, publicId: sig.publicId };
   setMyAvatarRecord(avatar);
   return avatar;
