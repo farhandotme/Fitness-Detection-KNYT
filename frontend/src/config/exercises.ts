@@ -5,7 +5,8 @@ export type ExerciseCategory =
   | "core"
   | "cardio"
   | "mobility"
-  | "full_body";
+  | "full_body"
+  | "Fight";
 
 export interface ExerciseConfig {
   id: string; // matches the URL route param
@@ -148,11 +149,27 @@ export const exercises: ExerciseConfig[] = [
     defaultRestSeconds: 30,
     difficulty: "beginner",
     tagline: "Explosive combat conditioning",
-    category: "upper_body",
+    category: "Fight",
     setupTip: "Guard position, extend lead hand in straight punch, rotate hip.",
     cameraMirror: true,
     imageUrl:
       "https://media.istockphoto.com/id/483095693/photo/boxer-throwing-jab.jpg?s=612x612&w=0&k=20&c=QpTixa3_VxSPJ2OcT8U32zYh3Q0GYGXTDHwdE8PoxUE=",
+  },
+  {
+    id: "Straight_knee_strike",
+    name: "Straight Knee Strike",
+    wsRoute: "/ws/muay_thai_straight_knee_strike",
+    mode: "reps",
+    defaultTarget: 20,
+    defaultSets: 3,
+    defaultRestSeconds: 30,
+    difficulty: "beginner",
+    tagline: "Explosive combat conditioning",
+    category: "Fight",
+    setupTip: "Guard position, extend lead hand in straight punch, rotate hip.",
+    cameraMirror: true,
+    imageUrl:
+      "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRd8FS7fDkruyS4jLBMugWTh99Ptw7yDJnrPzOTlon8Gw&s=10",
   },
 
   // Lower Body (reps)
