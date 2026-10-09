@@ -76,6 +76,7 @@ from src.routes.lower_body.frogJumpsRoutes import router as frogJumpsRouter
 from src.routes.full_body.burpeesRoutes import router as burpeesRouter
 from src.routes.full_body.squatThrustsRoutes import router as squatThrustsRouter
 from src.routes.cardio.battleRopeRoutes import router as battleRopeRouter
+from src.routes.lower_body.straightKneeStrikeRoutes import router as straightKneeStrikeRouter
 from src.routes.lower_body.lungeToKneeDriveRoutes import (
     router as lungeToKneeDriveRouter,
 )
@@ -207,6 +208,7 @@ app.include_router(lyingChestPressRouter, prefix="/ws", tags="lying-chest-press-
 app.include_router(frogJumpsRouter, prefix="/ws", tags="frog-jumps-router")
 app.include_router(burpeesRouter, prefix="/ws", tags="burpees-router")
 app.include_router(squatThrustsRouter, prefix="/ws", tags="squat-thrusts-router")
+app.include_router(straightKneeStrikeRouter, prefix="/ws", tags="straight-knee-strike-router")
 app.include_router(
     lungeToKneeDriveRouter, prefix="/ws", tags="lunge-to-knee-drive-router"
 )
