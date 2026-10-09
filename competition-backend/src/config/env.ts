@@ -56,12 +56,6 @@ const envSchema = z.object({
   // Default IANA zone applied to a scheduled event when the admin doesn't
   // pick one explicitly - matches this deployment's primary audience.
   EVENT_TIMEZONE_DEFAULT: z.string().default("Asia/Kolkata"),
-  // Local Docker deployments use local disk for uploads so image upload works
-  // without requiring a third-party Cloudinary account. Set to "cloudinary"
-  // only when the three CLOUDINARY_* credentials are provided.
-  UPLOAD_STORAGE: z.enum(["local", "cloudinary"]).default("local"),
-  LOCAL_UPLOAD_DIR: z.string().default("/app/uploads"),
-  PUBLIC_API_BASE_URL: z.string().default("http://localhost:5173"),
 
   // Player avatar photos (see services/avatarService.ts) are stored in
   // Cloudinary, never on this server or in MongoDB - we only ever persist

@@ -1,21 +1,13 @@
 import { Router } from "express";
-import multer from "multer";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import {
   createAvatarUploadSignature,
   deleteAvatar,
-  uploadLocalAvatar,
-  MAX_AVATAR_IMAGE_BYTES,
 } from "../services/avatarService.js";
 import { avatarPublicIdSchema } from "../schemas/avatarSchemas.js";
 import { AppError } from "../utils/errors.js";
 
 export const avatarRoutes = Router();
-
-const localAvatarUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_AVATAR_IMAGE_BYTES },
-});
 
 // POST /api/avatars/signature - authorizes exactly one direct-to-Cloudinary
 // upload. The frontend then POSTs the file straight to Cloudinary with this
@@ -29,17 +21,6 @@ avatarRoutes.post(
   asyncHandler(async (_req, res) => {
     const signature = createAvatarUploadSignature();
     res.json(signature);
-  }),
-);
-
-// POST /api/avatars/upload - local Docker upload path.
-avatarRoutes.post(
-  "/upload",
-  localAvatarUpload.single("file"),
-  asyncHandler(async (req, res) => {
-    if (!req.file) throw AppError.badRequest("No image file provided");
-    const uploaded = await uploadLocalAvatar(req.file.buffer, req.file.mimetype);
-    res.status(201).json(uploaded);
   }),
 );
 

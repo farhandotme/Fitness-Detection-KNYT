@@ -28,14 +28,7 @@ export function createApp() {
     app.set("trust proxy", 1);
   }
 
-  app.use(
-    helmet({
-      // Local development serves the browser UI on :5173 and the API on :4000.
-      // Allow browser image/video/font resources to be loaded across those
-      // origins when users access the backend port directly.
-      crossOriginResourcePolicy: { policy: "cross-origin" },
-    }),
-  );
+  app.use(helmet());
   app.use(compression());
   app.use(
     cors({
@@ -51,7 +44,6 @@ export function createApp() {
     }),
   );
 
-  app.use("/uploads", express.static(env.LOCAL_UPLOAD_DIR));
   app.use("/health", healthRoutes);
   app.use("/api/events", eventRoutes);
   // Nested under the same /api/events/:eventId prefix as eventRoutes -

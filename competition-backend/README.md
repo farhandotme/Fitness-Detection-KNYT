@@ -30,7 +30,7 @@ Node.js (Bun runtime) · TypeScript · Express · Socket.IO · MongoDB
 ## Getting started
 
 ```bash
-cp .env.example .env
+cp .env.example .env        # then edit MONGODB_URI / REDIS_URL if needed
 bun install
 bun run seed                # creates a few sample live events
 bun run dev                 # http://localhost:4000

@@ -3,8 +3,6 @@ node_modules
 scripts/flow/*/.flowconfig
 .flowconfig
 *~
-
-.env
 *.pyc
 .grunt
 _SpecRunner.html
