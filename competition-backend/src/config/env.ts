@@ -12,7 +12,6 @@ const envSchema = z.object({
     .string()
     .default("mongodb://localhost:27017/exercise_competition"),
   REDIS_URL: z.string().default("redis://localhost:6379"),
-  LOCAL_UPLOAD_DIR: z.string().default("uploads"),
   // Legacy shared-secret admin auth. Superseded by real admin accounts
   // (register/login below) but left here in case it's still referenced.
   ADMIN_API_KEY: z.string().default("change-me-admin-key"),
@@ -87,6 +86,12 @@ const envSchema = z.object({
   CLOUDINARY_EVENT_IMAGE_FOLDER: z
     .string()
     .default("fitness-competition/events"),
+
+  // Local disk image storage (see services/localUploadService.ts). Files are
+  // written under LOCAL_UPLOAD_DIR and served at /uploads/<folder>/<file>.
+  // In Docker this is /app/uploads, backed by the upload_data volume.
+  UPLOAD_STORAGE: z.enum(["cloudinary", "local"]).default("cloudinary"),
+  LOCAL_UPLOAD_DIR: z.string().default("./uploads"),
 });
 
 const parsed = envSchema.safeParse(process.env);

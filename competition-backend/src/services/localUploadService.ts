@@ -61,11 +61,8 @@ export async function deleteLocalImage(publicId: string): Promise<void> {
   const match = /^local\/(events|avatars)\/([A-Za-z0-9_-]{10,64})$/.exec(publicId);
   if (!match) throw AppError.forbidden("Not a local image this server manages");
 
-  const folder = match[1];
-  const id = match[2];
-  if (folder === undefined || id === undefined) {
-    throw AppError.forbidden("Not a local image this server manages");
-  }
+  const folder = match[1]!;
+  const id = match[2]!;
   const root = storageRoot();
   const dir = path.resolve(root, folder);
   if (!dir.startsWith(`${root}${path.sep}`)) {
