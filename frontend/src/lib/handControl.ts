@@ -1,0 +1,55 @@
+import { useSyncExternalStore } from "react";
+
+/**
+ * Shared state for hand control:
+ *  - the on/off preference (persisted; defaults ON when VITE_MIRROR_MODE=1,
+ *    so a mirror kiosk boots straight into hand control)
+ *  - an optional "palm handler" the current page can register, so a held
+ *    open palm does something (the session page uses it for pause/resume)
+ */
+
+const KEY = "gesture_control_enabled";
+const listeners = new Set<() => void>();
+
+function read(): boolean {
+  try {
+    const v = window.localStorage.getItem(KEY);
+    if (v !== null) return v === "1";
+  } catch {
+    /* storage blocked - fall through to default */
+  }
+  return import.meta.env.VITE_MIRROR_MODE === "1";
+}
+
+export function setHandControlEnabled(on: boolean) {
+  try {
+    window.localStorage.setItem(KEY, on ? "1" : "0");
+  } catch {
+    /* ignore */
+  }
+  listeners.forEach((l) => l());
+}
+
+export function useHandControlEnabled(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    read,
+    () => false,
+  );
+}
+
+export interface PalmHandler {
+  /** Called once when the palm has been held steady long enough. */
+  fire: () => void;
+  /** Text under the progress ring, e.g. "Pausing…". */
+  label: string;
+}
+
+let palmHandler: PalmHandler | null = null;
+export const setPalmHandler = (h: PalmHandler | null) => {
+  palmHandler = h;
+};
+export const getPalmHandler = () => palmHandler;
