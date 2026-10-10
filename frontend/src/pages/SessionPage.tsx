@@ -7,6 +7,7 @@ import { usePracticeVoice, speakReadinessVerdict } from "@/hooks/usePracticeVoic
 import { computeReadinessVerdict } from "@/utils/readinessVerdict";
 import { voiceCoach } from "@/lib/voiceCoach";
 import { CameraPreview } from "@/components/CameraPreview";
+import { setPalmHandler } from "@/lib/handControl";
 import { RepPanel } from "@/components/RepPanel";
 import { HoldPanel } from "@/components/HoldPanel";
 import { formatTime } from "@/utils/formatTime";
@@ -269,6 +270,20 @@ export function SessionPage() {
 
   const togglePause = () => setIsPaused((p) => !p);
 
+  // Hand control: a held open palm pauses / resumes while a set is running.
+  // Not offered during the countdown, rest timer or completion screen.
+  useEffect(() => {
+    if (!sessionStarted || countdown !== 0 || isResting || isSessionComplete) {
+      setPalmHandler(null);
+      return;
+    }
+    setPalmHandler({
+      fire: () => setIsPaused((p) => !p),
+      label: isPaused ? "Resuming…" : "Pausing…",
+    });
+    return () => setPalmHandler(null);
+  }, [sessionStarted, countdown, isResting, isSessionComplete, isPaused]);
+
   const beginSession = () => {
     setSessionStarted(true);
     setCountdown(3);
@@ -411,6 +426,8 @@ export function SessionPage() {
       <header className="flex items-center gap-3 px-4 py-3 border-b border-white/10 shrink-0 bg-[#171714]/95 backdrop-blur-xl">
         <button
           onClick={handleQuit}
+          data-gesture-target
+          data-gesture-dwell="2000"
           className="flex items-center gap-1.5 text-slate-400 hover:text-white text-xs font-bold tracking-widest uppercase transition-colors"
         >
           <X className="w-4 h-4" />
@@ -427,6 +444,7 @@ export function SessionPage() {
           type="button"
           onClick={() => setVoiceEnabled((v) => !v)}
           aria-pressed={voiceEnabled}
+          data-gesture-target
           data-testid="button-toggle-voice-coach"
           className={cn(
             "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
@@ -460,6 +478,8 @@ export function SessionPage() {
 
         <button
           onClick={handleQuit}
+          data-gesture-target
+          data-gesture-dwell="2000"
           data-testid="button-end-session"
           className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg hover:bg-red-500/20 transition-colors"
         >
@@ -563,6 +583,25 @@ export function SessionPage() {
                   <p className="text-2xl font-black uppercase tracking-widest text-white">
                     Paused
                   </p>
+                  <div className="mt-6 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={togglePause}
+                      data-gesture-target
+                      className="inline-flex items-center gap-2 rounded-xl bg-primary px-6 py-3 text-sm font-black uppercase tracking-widest text-primary-foreground transition-transform"
+                    >
+                      <Play className="h-4 w-4 fill-current" /> Resume
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleQuit}
+                      data-gesture-target
+                      data-gesture-dwell="2000"
+                      className="rounded-xl border border-red-500/30 bg-red-500/10 px-6 py-3 text-sm font-black uppercase tracking-widest text-red-400 transition-transform"
+                    >
+                      End session
+                    </button>
+                  </div>
                 </motion.div>
               )}
             </AnimatePresence>
@@ -587,6 +626,7 @@ export function SessionPage() {
                 type="button"
                 onClick={() => setLandmarksVisible((visible) => !visible)}
                 aria-pressed={landmarksVisible}
+                data-gesture-target
                 className={cn(
                   "flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
                   landmarksVisible
@@ -728,6 +768,7 @@ export function SessionPage() {
           {/* Bottom: Pause / Resume */}
           <div className="px-4 py-3 border-t border-white/10 shrink-0 bg-[#171714]">
             <button
+              data-gesture-target
               data-testid="button-pause-session"
               onClick={togglePause}
               disabled={isResting}
@@ -751,6 +792,7 @@ export function SessionPage() {
           </div>
         </div>
       </div>
+
     </div>
   );
 }
