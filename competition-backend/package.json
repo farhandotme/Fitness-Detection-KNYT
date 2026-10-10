@@ -30,6 +30,9 @@
     "socket.io": "^4.7.5",
     "zod": "^3.23.8"
   },
+  "overrides": {
+    "@types/express": "4.17.25"
+  },
   "devDependencies": {
     "@types/bcryptjs": "^2.4.6",
     "@types/compression": "^1.7.5",

@@ -12,6 +12,7 @@ const envSchema = z.object({
     .string()
     .default("mongodb://localhost:27017/exercise_competition"),
   REDIS_URL: z.string().default("redis://localhost:6379"),
+  LOCAL_UPLOAD_DIR: z.string().default("uploads"),
   // Legacy shared-secret admin auth. Superseded by real admin accounts
   // (register/login below) but left here in case it's still referenced.
   ADMIN_API_KEY: z.string().default("change-me-admin-key"),
