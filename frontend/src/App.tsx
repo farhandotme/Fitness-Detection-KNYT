@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/toaster";
+import { GestureLayer } from "@/components/GestureLayer";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import NotFound from "@/pages/not-found";
 import { Redirect, Route, Switch, Router as WouterRouter } from "wouter";
@@ -60,6 +61,7 @@ function App() {
           <Router />
         </WouterRouter>
         <Toaster />
+        <GestureLayer />
       </TooltipProvider>
     </QueryClientProvider>
   );

@@ -255,3 +255,12 @@ input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   opacity: 1;
 }
+
+
+/* Hand control: highlight whatever the hand-mouse dot is hovering. */
+[data-gesture-hover="true"] {
+  outline: 3px solid hsl(var(--primary));
+  outline-offset: 3px;
+  transform: scale(1.04);
+  transition: transform 0.15s ease-out;
+}
