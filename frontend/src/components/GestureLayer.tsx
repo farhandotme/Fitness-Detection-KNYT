@@ -1,0 +1,162 @@
+import { useRef } from "react";
+import { Hand, Loader2, TriangleAlert } from "lucide-react";
+import { useHandGestures } from "@/hooks/useHandGestures";
+import { useHandCamera } from "@/hooks/useHandCamera";
+import {
+  getPalmHandler,
+  setHandControlEnabled,
+  useHandControlEnabled,
+} from "@/lib/handControl";
+import { cn } from "@/lib/utils";
+
+const R = 18;
+const C = 2 * Math.PI * R;
+
+/**
+ * Global "hand mouse". Mounted once in App, so it works on every page and
+ * keeps the model + camera alive across navigation. It owns its own state, so
+ * hold-progress updates re-render only this small component.
+ */
+export function GestureLayer() {
+  const enabled = useHandControlEnabled();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const cursorRef = useRef<HTMLDivElement>(null);
+  const dwellRingRef = useRef<SVGCircleElement>(null);
+
+  const { ready: cameraReady, error: cameraError } = useHandCamera(
+    enabled,
+    videoRef,
+  );
+  const { status, hold } = useHandGestures({
+    enabled,
+    cameraReady,
+    videoRef,
+    cursorRef,
+    dwellRingRef,
+  });
+
+  const failed = enabled && (status === "error" || !!cameraError);
+  const starting = enabled && !failed && !(status === "ready" && cameraReady);
+
+  return (
+    <>
+      {/* Hidden camera feed for hand tracking (must stay in the DOM). */}
+      <video
+        ref={videoRef}
+        playsInline
+        muted
+        autoPlay
+        aria-hidden
+        className="pointer-events-none fixed left-0 top-0 h-px w-px opacity-0"
+      />
+
+      {/* ✋ Hold-to-confirm ring (page palm action, e.g. pause / resume) */}
+      {enabled && hold > 0 && (
+        <div
+          className="pointer-events-none fixed left-1/2 top-24 z-90 flex -translate-x-1/2 flex-col items-center gap-2"
+          aria-live="polite"
+        >
+          <div className="relative flex h-24 w-24 items-center justify-center rounded-full border border-white/10 bg-[#11110f]/85 shadow-2xl shadow-black/40 backdrop-blur-md">
+            <svg
+              viewBox="0 0 48 48"
+              className="absolute inset-0 h-full w-full -rotate-90 p-1.5"
+            >
+              <circle
+                cx="24"
+                cy="24"
+                r={R}
+                fill="none"
+                strokeWidth="3"
+                className="stroke-white/10"
+              />
+              <circle
+                cx="24"
+                cy="24"
+                r={R}
+                fill="none"
+                strokeWidth="3"
+                strokeLinecap="round"
+                className="stroke-primary"
+                strokeDasharray={C}
+                strokeDashoffset={C * (1 - hold)}
+              />
+            </svg>
+            <Hand className="h-9 w-9 text-primary" />
+          </div>
+          <span className="rounded-full bg-[#11110f]/85 px-3 py-1 text-[10px] font-black uppercase tracking-[.2em] text-primary">
+            {getPalmHandler()?.label ?? "Hold…"}
+          </span>
+        </div>
+      )}
+
+      {/* ☝ The mouse dot. Moved directly via ref; ring fills while dwelling. */}
+      <div
+        ref={cursorRef}
+        className="pointer-events-none fixed left-0 top-0 z-100 opacity-0"
+        style={{
+          willChange: "transform",
+          transition: "transform 70ms linear, opacity 150ms ease-out",
+        }}
+        aria-hidden
+      >
+        <div className="relative h-11 w-11 -translate-x-1/2 -translate-y-1/2">
+          <svg
+            viewBox="0 0 48 48"
+            className="absolute inset-0 h-full w-full -rotate-90"
+          >
+            <circle
+              cx="24"
+              cy="24"
+              r={R}
+              fill="rgba(17,17,15,.45)"
+              strokeWidth="3"
+              className="stroke-white/50"
+            />
+            <circle
+              ref={dwellRingRef}
+              cx="24"
+              cy="24"
+              r={R}
+              fill="none"
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              className="stroke-primary"
+              strokeDasharray={C}
+              style={{ strokeDashoffset: C }}
+            />
+          </svg>
+          <span className="absolute left-1/2 top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-primary shadow-[0_0_14px_hsl(var(--primary)/.9)]" />
+        </div>
+      </div>
+
+      {/* On/off + status. A real button so touch/mouse can switch it on. */}
+      <button
+        type="button"
+        onClick={() => setHandControlEnabled(!enabled)}
+        aria-pressed={enabled}
+        data-testid="button-toggle-hand-control"
+        title={failed ? (cameraError ?? "Hand model failed to load") : undefined}
+        className={cn(
+          "fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest backdrop-blur-md transition-colors",
+          failed
+            ? "border-accent/30 bg-accent/10 text-accent"
+            : enabled
+              ? "border-primary/35 bg-[#11110f]/80 text-primary"
+              : "border-white/10 bg-[#11110f]/80 text-slate-400 hover:text-primary",
+        )}
+      >
+        {failed ? (
+          <TriangleAlert className="h-3.5 w-3.5" />
+        ) : starting ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Hand className="h-3.5 w-3.5" />
+        )}
+        {!enabled && "Hand control off"}
+        {enabled && failed && (cameraError ?? "Hand control unavailable")}
+        {enabled && starting && "Starting hand control…"}
+        {enabled && !failed && !starting && "Hand control on · point & hold to click"}
+      </button>
+    </>
+  );
+}
