@@ -171,6 +171,22 @@ export const exercises: ExerciseConfig[] = [
     imageUrl:
       "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRd8FS7fDkruyS4jLBMugWTh99Ptw7yDJnrPzOTlon8Gw&s=10",
   },
+  {
+    id: "Muay_thai_upper_cut",
+    name: "Muay Thai Upper cut",
+    wsRoute: "/ws/muay_thai_uppercut",
+    mode: "reps",
+    defaultTarget: 20,
+    defaultSets: 3,
+    defaultRestSeconds: 30,
+    difficulty: "beginner",
+    tagline: "Explosive combat conditioning",
+    category: "Fight",
+    setupTip: "Guard position, extend lead hand in straight punch, rotate hip.",
+    cameraMirror: true,
+    imageUrl:
+      "https://media.licdn.com/dms/image/v2/D5612AQE-8huweZzJcQ/article-cover_image-shrink_600_2000/article-cover_image-shrink_600_2000/0/1683040950758?e=2147483647&v=beta&t=fm5fwU_QPH8QzV7Rje1_aNr_Q1KVxya3EU9Tk383-PM",
+  },
 
   // Lower Body (reps)
   {
