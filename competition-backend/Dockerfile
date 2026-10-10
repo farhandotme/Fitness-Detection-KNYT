@@ -1,31 +1,24 @@
 # syntax=docker/dockerfile:1
-
-FROM oven/bun:1-slim AS build
+FROM oven/bun:1-slim AS base
 WORKDIR /app
 
+# Install deps first so this layer is cached unless package.json changes.
 COPY package.json ./
-RUN bun install
+RUN bun install --production
 
 COPY tsconfig.json ./
 COPY src ./src
 
+# Type-check against the real source before shipping - fails the build
+# instead of failing at runtime in prod. (bun executes TS directly, this is
+# purely a safety gate.)
 RUN bunx tsc -p tsconfig.json --noEmit
-
-FROM oven/bun:1-slim AS runtime
-WORKDIR /app
-
-COPY package.json ./
-COPY --from=build /app/bun.lock ./bun.lock
-RUN bun install --production --frozen-lockfile
-COPY --from=build /app/src ./src
 
 ENV NODE_ENV=production
 EXPOSE 4000
 
 # Run as a non-root user.
-RUN useradd --system --create-home --user-group app \
-    && mkdir -p /app/uploads \
-    && chown app:app /app/uploads
+RUN addgroup --system app && adduser --system --ingroup app app
 USER app
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

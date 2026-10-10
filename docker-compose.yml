@@ -1,19 +1,15 @@
-# Local/dev services for the competition backend and its databases.
-# The frontend and detection backend can be run separately during development.
+# Local/dev convenience compose - just the detection backend. For the full
+# production stack (mongo, redis, competition-backend, frontend, with
+# healthchecks/secrets validation/etc.) see docker-compose.prod.yml and
+# PRODUCTION.md at the repo root.
 services:
-  mongo:
-    image: mongo:7
-    container_name: competition_mongo
-    restart: unless-stopped
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo_data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
+  # backend:
+  #   build:
+  #     context: ./detection-backend
+  #   container_name: knyt-fitness-backend
+  #   ports:
+  #     - "8000:8000"
+  #   restart: unless-stopped
 
   redis:
     image: redis:7-alpine
@@ -21,44 +17,26 @@ services:
     restart: unless-stopped
     ports:
       - "6379:6379"
-    command: redis-server --appendonly yes
+    command: redis-server
     volumes:
       - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
-  competition-backend:
-    build:
-      context: ./competition-backend
-    container_name: competition_backend
-    restart: unless-stopped
-    environment:
-      NODE_ENV: development
-      PORT: 4000
-      CORS_ORIGIN: http://localhost:5173,http://127.0.0.1:5173
-      MONGODB_URI: mongodb://mongo:27017/exercise_competition
-      REDIS_URL: redis://redis:6379
-      ADMIN_SIGNUP_CODE: ${ADMIN_SIGNUP_CODE:-secret}
-      UPLOAD_STORAGE: local
-      LOCAL_UPLOAD_DIR: /app/uploads
-      PUBLIC_API_BASE_URL: http://localhost:4000
-    ports:
-      - "4000:4000"
-    volumes:
-      - upload_data:/app/uploads
-    depends_on:
-      mongo:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
+  # frontend:
+  #   build:
+  #     context: ./frontend
+  #     args:
+  #       # This has to be reachable from the *browser*, not just from inside
+  #       # the Docker network — with the default port mapping above,
+  #       # ws://localhost:8000 works for local use. Override in .env or via:
+  #       #   VITE_WEBSOCKET_FASTAPI_URL=ws://my-server.com:8000 docker compose up --build
+  #       VITE_WEBSOCKET_FASTAPI_URL: ${VITE_WEBSOCKET_FASTAPI_URL:-ws://localhost:8000}
+  #   container_name: knyt-fitness-frontend
+  #   ports:
+  #     - "5173:80"
+  #   depends_on:
+  #     - backend
+  #   restart: unless-stopped
 
 volumes:
-  mongo_data:
-    driver: local
   redis_data:
-    driver: local
-  upload_data:
     driver: local
