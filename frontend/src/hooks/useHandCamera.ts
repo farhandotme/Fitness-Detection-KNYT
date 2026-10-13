@@ -32,8 +32,13 @@ export function useHandCamera(
         stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: "user",
-            width: { ideal: 640 },
-            height: { ideal: 480 },
+            // Must match the session camera (hooks/useCamera.ts). Two streams
+            // share one physical camera, and the browser gives both the
+            // first-opened format - asking for 640x480 here made the session
+            // preview a 4:3 picture with black bars on both sides.
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            aspectRatio: { ideal: 16 / 9 },
             frameRate: { ideal: 30 },
           },
           audio: false,
