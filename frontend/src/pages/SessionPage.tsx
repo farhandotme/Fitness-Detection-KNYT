@@ -10,7 +10,9 @@ import { CameraPreview } from "@/components/CameraPreview";
 import { setPalmHandler } from "@/lib/handControl";
 import { RepPanel } from "@/components/RepPanel";
 import { HoldPanel } from "@/components/HoldPanel";
+import { LiveAngleChart, SessionAnalytics, toTelemetrySample, type TelemetrySample, type SessionSummary } from "@/components/SessionAnalytics";
 import { formatTime } from "@/utils/formatTime";
+import { getPrimaryAngle } from "@/utils/angleTelemetry";
 import {
   X,
   Play,
@@ -26,9 +28,17 @@ import {
   VolumeX,
   Swords,
   RotateCcw,
+  Maximize2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { motion, AnimatePresence } from "framer-motion";
+
+function readSessionNumber(value: string | null, fallback: number, allowZero = false) {
+  if (value === null) return fallback;
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed >= (allowZero ? 0 : 1) ? parsed : fallback;
+}
+
 export function SessionPage() {
   const [match, params] = useRoute("/exercise/:id/session");
   const [, setLocation] = useLocation();
@@ -48,13 +58,9 @@ export function SessionPage() {
   const exercise = id ? getExerciseById(id) : undefined;
   const defaultExercise = exercise || getExerciseById("pushup")!;
 
-  const target = targetStr
-    ? parseInt(targetStr)
-    : exercise?.defaultTarget || 10;
-  const targetSets = setsStr ? parseInt(setsStr) : exercise?.defaultSets || 3;
-  const restSeconds = restStr
-    ? parseInt(restStr)
-    : exercise?.defaultRestSeconds || 45;
+  const target = readSessionNumber(targetStr, exercise?.defaultTarget || 10);
+  const targetSets = readSessionNumber(setsStr, exercise?.defaultSets || 3);
+  const restSeconds = readSessionNumber(restStr, exercise?.defaultRestSeconds || 45, true);
 
   const [currentSet, setCurrentSet] = useState(1);
   const [isResting, setIsResting] = useState(false);
@@ -72,7 +78,13 @@ export function SessionPage() {
   // stream is cleared a couple seconds later (see useExerciseSocket's
   // dataExpiryRef) - the completion screen needs a stable snapshot to
   // compute the readiness verdict from.
-  const [finalStats, setFinalStats] = useState<{ good: number; flawed: number } | null>(null);
+  const [finalStats, setFinalStats] = useState<{ good: number | null; flawed: number | null } | null>(null);
+  const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const [samples, setSamples] = useState<TelemetrySample[]>([]);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const sessionStartedAtRef = useRef<number | null>(null);
+  const [previousSummary, setPreviousSummary] = useState<SessionSummary | null>(null);
+  const [historySummaries, setHistorySummaries] = useState<SessionSummary[]>([]);
 
   const {
     videoRef,
@@ -84,6 +96,43 @@ export function SessionPage() {
   } = useCamera(defaultExercise.cameraMirror ?? true);
   const { connected, socketError, data, lastRep, start, stop, sendFrame } =
     useExerciseSocket(defaultExercise);
+
+  useEffect(() => {
+    if (!data) return;
+    const sample = toTelemetrySample(data);
+    if (sample) setSamples((current) => [...current, sample].filter((point) => Date.now() - point.at <= 90_000).slice(-450));
+  }, [data]);
+
+  useEffect(() => {
+    if (!sessionStarted || countdown !== 0) return;
+    const timer = window.setInterval(() => {
+      if (sessionStartedAtRef.current !== null) setElapsedSeconds(Math.floor((Date.now() - sessionStartedAtRef.current) / 1000));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [sessionStarted, countdown]);
+
+  useEffect(() => {
+    if (!analyticsOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setAnalyticsOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [analyticsOpen]);
+
+  useEffect(() => {
+    try {
+      const stored = JSON.parse(window.localStorage.getItem("knyt_completed_sessions") || "[]");
+      if (!Array.isArray(stored)) return;
+      const history = stored
+        .filter((item): item is SessionSummary => item?.exerciseId === defaultExercise.id && typeof item.completedAt === "number")
+        .sort((a, b) => a.completedAt - b.completedAt);
+      setHistorySummaries(history);
+      setPreviousSummary(history.at(-1) ?? null);
+    } catch {
+      setPreviousSummary(null);
+    }
+  }, [defaultExercise.id]);
 
   // Use refs for values that need to be read inside intervals without stale closures
   const isPausedRef = useRef(isPaused);
@@ -171,7 +220,30 @@ export function SessionPage() {
       // screen would otherwise get a chance to read it.
       const good = "good_reps" in data ? (data as any).good_reps : (data as any).good_seconds;
       const flawed = "flawed_reps" in data ? (data as any).flawed_reps : (data as any).flawed_seconds;
-      setFinalStats({ good: good ?? 0, flawed: flawed ?? 0 });
+      const total = "rep_count" in data ? (data as any).rep_count : (data as any).hold_seconds;
+      const elapsed = Number.isFinite(data.elapsed_time) ? data.elapsed_time : (sessionStartedAtRef.current === null ? null : Math.floor((Date.now() - sessionStartedAtRef.current) / 1000));
+      const summary: SessionSummary = {
+        exerciseId: defaultExercise.id,
+        completedAt: Date.now(),
+        mode: defaultExercise.mode,
+        good: typeof good === "number" && Number.isFinite(good) ? good : null,
+        flawed: typeof flawed === "number" && Number.isFinite(flawed) ? flawed : null,
+        total: typeof total === "number" && Number.isFinite(total) ? total : null,
+        elapsed: typeof elapsed === "number" && Number.isFinite(elapsed) ? elapsed : null,
+      };
+      setFinalStats({ good: summary.good, flawed: summary.flawed });
+      try {
+        const existing = JSON.parse(window.localStorage.getItem("knyt_completed_sessions") || "[]");
+        const summaries = Array.isArray(existing) ? existing.filter((item) => item && item.exerciseId && typeof item.completedAt === "number") : [];
+        const exerciseHistory = summaries
+          .filter((item: SessionSummary) => item.exerciseId === summary.exerciseId)
+          .sort((a: SessionSummary, b: SessionSummary) => a.completedAt - b.completedAt);
+        setPreviousSummary(exerciseHistory.at(-1) ?? null);
+        setHistorySummaries([...exerciseHistory, summary]);
+        window.localStorage.setItem("knyt_completed_sessions", JSON.stringify([...summaries, summary].slice(-50)));
+      } catch {
+        // Storage may be disabled; completion still works without history.
+      }
       setIsSessionComplete(true);
       stop();
       stopCamera();
@@ -212,6 +284,7 @@ export function SessionPage() {
   useEffect(() => {
     if (!isSessionComplete || !finalStats || verdictSpokenRef.current) return;
     verdictSpokenRef.current = true;
+    if (finalStats.good === null || finalStats.flawed === null) return;
     const verdict = computeReadinessVerdict(finalStats.good, finalStats.flawed);
     speakReadinessVerdict(verdict, voiceEnabled);
   }, [isSessionComplete, finalStats, voiceEnabled]);
@@ -285,6 +358,7 @@ export function SessionPage() {
   }, [sessionStarted, countdown, isResting, isSessionComplete, isPaused]);
 
   const beginSession = () => {
+    sessionStartedAtRef.current = Date.now();
     setSessionStarted(true);
     setCountdown(3);
   };
@@ -297,9 +371,9 @@ export function SessionPage() {
 
   // ── Completion Screen ────────────────────────────────────────────────────────
   if (isSessionComplete) {
-    const verdict = finalStats ? computeReadinessVerdict(finalStats.good, finalStats.flawed) : null;
+    const verdict = finalStats && finalStats.good !== null && finalStats.flawed !== null ? computeReadinessVerdict(finalStats.good, finalStats.flawed) : null;
     return (
-      <div className="min-h-dvh bg-[#11110f] text-foreground flex items-center justify-center p-6">
+      <div className="min-h-dvh bg-[#10151d] text-foreground flex items-center justify-center p-6">
         <motion.div
           initial={{ scale: 0.9, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
@@ -388,21 +462,29 @@ export function SessionPage() {
   // frontend only renders the landmarks it returns.
   const poseDetected = Boolean(data?.pose_detected);
   const poseLandmarks = poseDetected ? (data?.landmarks ?? []) : [];
+  const primaryAngle = getPrimaryAngle(data);
   const panelData =
     data && !poseDetected
       ? { ...data, pose_detected: false, landmarks: [] }
       : data;
   const visibleLandmarkCount = landmarksVisible
-    ? poseLandmarks.filter((point) => (point.visibility ?? 1) >= 0.3).length
+    ? poseLandmarks.filter((point) =>
+        Number.isFinite(point.x) &&
+        Number.isFinite(point.y) &&
+        (point.visibility === undefined || point.visibility >= 0.3),
+      ).length
     : 0;
+  const landmarksWithVisibility = poseLandmarks.filter(
+    (point) => typeof point.visibility === "number" && Number.isFinite(point.visibility),
+  );
   const averageVisibility =
-    poseLandmarks.length > 0
+    landmarksWithVisibility.length > 0
       ? Math.round(
-          (poseLandmarks.reduce(
-            (sum, point) => sum + (point.visibility ?? 1),
+          (landmarksWithVisibility.reduce(
+            (sum, point) => sum + point.visibility!,
             0,
           ) /
-            poseLandmarks.length) *
+            landmarksWithVisibility.length) *
             100,
         )
       : null;
@@ -421,32 +503,46 @@ export function SessionPage() {
     : "Waiting";
 
   return (
-    <div className="min-h-dvh max-h-dvh bg-[#11110f] text-foreground flex flex-col overflow-hidden">
+    <div data-testid="live-session" className={cn("min-h-dvh max-h-dvh bg-[#10151d] text-foreground flex flex-col overflow-hidden", analyticsOpen && "fixed inset-0 z-[100] max-h-none")}>
       {/* ── Top Bar ─────────────────────────────────────────────────── */}
-      <header className="flex items-center gap-3 px-4 py-3 border-b border-white/10 shrink-0 bg-[#171714]/95 backdrop-blur-xl">
+      <header className="session-header flex items-center gap-3 px-4 py-3 border-b border-white/[.08] shrink-0 bg-[#151c25]/95 backdrop-blur-xl">
         <button
           onClick={handleQuit}
           data-gesture-target
           data-gesture-dwell="2000"
-          className="flex items-center gap-1.5 text-slate-400 hover:text-white text-xs font-bold tracking-widest uppercase transition-colors"
+          data-testid="button-exit-session"
+          className="session-header-exit flex items-center gap-1.5 text-slate-400 hover:text-white text-xs font-bold tracking-widest uppercase transition-colors"
         >
           <X className="w-4 h-4" />
           Exit
         </button>
 
-        <div className="h-4 w-px bg-white/10" />
+        <div className="session-header-divider h-4 w-px bg-white/10" />
 
-        <h1 className="text-sm font-black uppercase tracking-widest text-foreground flex-1">
-          {exercise.name}
-        </h1>
+        <div className="session-header-title min-w-0 flex-1">
+          <h1 data-testid="text-session-exercise" className="truncate text-sm font-black uppercase tracking-widest text-foreground">{exercise.name}</h1>
+          <div className="mt-1 flex items-center gap-2 text-[9px] font-bold uppercase tracking-[.14em] text-slate-500">
+            <span className={cn("h-1.5 w-1.5 rounded-full", connected ? "bg-primary" : socketError ? "bg-red-400" : "bg-slate-600")}/>
+            <span data-testid="status-session-connection">{isResting ? "Rest period" : isPaused ? "Paused" : sessionStarted && countdown !== 0 ? "Starting soon" : connected ? "Coach connected" : socketError ? "Connection issue" : sessionStarted ? "Connecting" : "Coach standing by"}</span>
+            <span className="text-white/15">/</span><span data-testid="status-pose-tracking">{data?.pose_detected ? "Tracking" : data ? "Pose not detected" : "Awaiting pose"}</span>
+            <span className="ml-1 text-white/15 sm:hidden">·</span>
+            <span data-testid="status-session-progress-mobile" className="sm:hidden">
+              Set {Math.min(currentSet, targetSets)}/{targetSets} · {exercise.mode === "reps"
+                ? `${repData?.rep_count ?? 0}/${target} reps`
+                : `${formatTime(holdData?.hold_seconds ?? 0)}/${formatTime(target)}`}
+            </span>
+          </div>
+        </div>
 
         <button
           type="button"
           onClick={() => setVoiceEnabled((v) => !v)}
           aria-pressed={voiceEnabled}
+          aria-label={`Voice coach ${voiceEnabled ? "on" : "off"}`}
           data-gesture-target
           data-testid="button-toggle-voice-coach"
           className={cn(
+            "session-header-voice",
             "flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
             voiceEnabled
               ? "border-primary/35 bg-primary/10 text-primary"
@@ -457,8 +553,7 @@ export function SessionPage() {
           Coach {voiceEnabled ? "on" : "off"}
         </button>
 
-        {/* Set counter */}
-        <div className="flex items-center gap-2 text-xs">
+        <div data-testid="status-session-progress" className="session-header-progress hidden items-center gap-2 text-xs sm:flex">
           <span className="text-slate-500">Set</span>
           <span className="font-black text-white font-mono">
             {Math.min(currentSet, targetSets)}/{targetSets}
@@ -476,19 +571,35 @@ export function SessionPage() {
           )}
         </div>
 
+        <div data-testid="text-session-elapsed" className="session-header-time hidden min-w-[64px] text-right font-mono text-xs font-bold tabular-nums text-slate-300 md:block">
+          {formatTime(Number.isFinite(data?.elapsed_time) ? data!.elapsed_time : elapsedSeconds)}
+        </div>
+        <button
+          type="button"
+          onClick={() => setAnalyticsOpen(true)}
+          aria-label="Open fullscreen analytics"
+          data-testid="button-open-analytics"
+          disabled={!sessionStarted}
+          className="session-header-analytics flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/[.04] px-2.5 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-300 transition hover:bg-white/[.08] disabled:cursor-not-allowed disabled:opacity-40"
+        >
+          <Maximize2 className="h-3.5 w-3.5" /><span className="hidden sm:inline">Fullscreen Analytics</span>
+        </button>
+
         <button
           onClick={handleQuit}
           data-gesture-target
           data-gesture-dwell="2000"
           data-testid="button-end-session"
-          className="bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg hover:bg-red-500/20 transition-colors"
+          aria-label="End session"
+          className="session-header-end bg-red-500/10 border border-red-500/30 text-red-400 text-xs font-bold uppercase tracking-widest px-3 py-1.5 rounded-lg hover:bg-red-500/20 transition-colors"
         >
-          End Session
+          <span className="hidden sm:inline">End Session</span>
+          <span className="sm:hidden">End</span>
         </button>
       </header>
 
       {/* ── Set Progress Bar ─────────────────────────────────────────── */}
-      <div className="flex gap-1 px-4 py-2 shrink-0 border-b border-white/10 bg-[#171714]">
+      <div className="flex gap-1 px-4 py-2 shrink-0 border-b border-white/[.08] bg-[#151c25]">
         {Array.from({ length: targetSets }, (_, i) => i + 1).map((s) => (
           <div
             key={s}
@@ -507,7 +618,7 @@ export function SessionPage() {
       {/* ── Main Body ───────────────────────────────────────────────── */}
       <div className="flex-1 flex flex-col lg:flex-row overflow-hidden min-h-0">
         {/* LEFT: Camera */}
-        <div className="w-full lg:w-[56%] flex flex-col min-h-0 overflow-y-auto bg-[#11110f] p-3 gap-3">
+        <div className="w-full lg:w-[56%] flex flex-col min-h-0 overflow-y-auto bg-[#10151d] p-3 gap-3">
           <div className="relative w-full aspect-video shrink-0 overflow-hidden rounded-[1.35rem] border border-white/10 bg-[#11110f] shadow-2xl shadow-black/30">
             <CameraPreview
               videoRef={videoRef}
@@ -517,6 +628,7 @@ export function SessionPage() {
               landmarks={poseLandmarks}
               landmarksVisible={landmarksVisible}
               poseDetected={poseDetected}
+              angleAnnotation={primaryAngle}
               className="rounded-[1.35rem]"
             />
 
@@ -607,8 +719,10 @@ export function SessionPage() {
             </AnimatePresence>
           </div>
 
+          <LiveAngleChart samples={samples} exerciseName={exercise.name} />
+
           {/* Development rail: useful telemetry stays below the clean camera frame. */}
-          <div className="min-h-37.5 flex-1 rounded-[1.35rem] border border-white/10 bg-[#171714] p-4">
+          <div className="min-h-37.5 flex-1 rounded-[1.35rem] border border-white/[.08] bg-[#151c25] p-4">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-[10px] font-bold uppercase tracking-[.22em] text-primary">
@@ -626,7 +740,9 @@ export function SessionPage() {
                 type="button"
                 onClick={() => setLandmarksVisible((visible) => !visible)}
                 aria-pressed={landmarksVisible}
+                aria-label={`Turn landmarks ${landmarksVisible ? "off" : "on"}`}
                 data-gesture-target
+                data-testid="button-toggle-landmarks"
                 className={cn(
                   "flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
                   landmarksVisible
@@ -690,9 +806,23 @@ export function SessionPage() {
         </div>
 
         {/* RIGHT: Data Panel */}
-        <div className="flex-1 flex flex-col overflow-hidden border-t lg:border-t-0 lg:border-l border-white/10 min-h-0 bg-[#171714]/90 lg:rounded-tl-[1.35rem]">
+        <div className="flex-1 flex flex-col overflow-hidden border-t lg:border-t-0 lg:border-l border-white/[.08] min-h-0 bg-[#151c25] lg:rounded-tl-[1.35rem]">
           {/* Scrollable data */}
-          <div
+          {analyticsOpen ? (
+            <SessionAnalytics
+              mode={exercise.mode}
+              exerciseName={exercise.name}
+              samples={samples}
+              data={data}
+              currentSet={currentSet}
+              targetSets={targetSets}
+              target={target}
+              elapsedLabel={formatTime(Number.isFinite(data?.elapsed_time) ? data!.elapsed_time : elapsedSeconds)}
+              previous={previousSummary}
+              history={historySummaries}
+              onClose={() => setAnalyticsOpen(false)}
+            />
+          ) : <div
             className="flex-1 overflow-y-auto p-4 space-y-4"
             style={{
               scrollbarWidth: "thin",
@@ -742,7 +872,7 @@ export function SessionPage() {
                   <span className="absolute inset-0 rounded-full border border-accent/20 animate-ping" />
                 </div>
                 <p className="text-xs font-bold text-slate-300 uppercase tracking-[.2em]">
-                  Coach is connecting
+                  {socketError ? "Coach connection needs attention" : connected ? "Waiting for live telemetry" : "Coach is connecting"}
                 </p>
                 <div className="mt-4 flex items-center gap-1.5">
                   {[0, 1, 2].map((dot) => (
@@ -756,14 +886,28 @@ export function SessionPage() {
                 {socketError && (
                   <p className="text-xs text-red-300/80 mt-3">{socketError}</p>
                 )}
-                {!connected && !socketError && (
+                {permission === "denied" && (
+                  <p data-testid="status-camera-permission" className="text-xs text-red-300/80 mt-3">Camera permission is blocked. Allow camera access in browser settings.</p>
+                )}
+                {isPaused && <p className="mt-3 text-xs text-slate-400">Session timer and tracking are paused.</p>}
+                {isResting && <p className="mt-3 text-xs text-slate-400">Tracking resumes when the rest period ends.</p>}
+                {countdown !== null && sessionStarted && <p className="mt-3 text-xs text-slate-400">Starting in {countdown}.</p>}
+                {!socketError && (
                   <p className="text-xs text-slate-500 mt-2">
-                    Your camera can still stay ready while tracking connects.
+                    {permission === "denied"
+                      ? "Enable camera access to begin live tracking."
+                      : isPaused
+                        ? "Resume the session when you are ready."
+                        : isResting
+                          ? "Take your recovery break."
+                          : connected
+                            ? "Coach connected. Waiting for the next camera response."
+                            : "Your camera can stay ready while tracking connects."}
                   </p>
                 )}
               </div>
             )}
-          </div>
+          </div>}
 
           {/* Bottom: Pause / Resume */}
           <div className="px-4 py-3 border-t border-white/10 shrink-0 bg-[#171714]">
