@@ -20,6 +20,8 @@ function DataCell({
   value: React.ReactNode;
   highlight?: boolean;
 }) {
+  const safeValue =
+    typeof value === "number" && !Number.isFinite(value) ? "—" : value;
   return (
     <div className="bg-[#0d1117] border border-[#1e2530] rounded-lg p-3 flex flex-col gap-1.5">
       <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
@@ -28,10 +30,10 @@ function DataCell({
       <span
         className={cn(
           "text-sm font-bold font-mono leading-none",
-          highlight ? "text-[#00ff87]" : "text-[#e2e8f0]",
+          highlight ? "text-primary" : "text-[#e2e8f0]",
         )}
       >
-        {value ?? "—"}
+        {safeValue ?? "—"}
       </span>
     </div>
   );
@@ -39,14 +41,15 @@ function DataCell({
 
 function holdStateBadge(state: string) {
   if (state === "holding")
-    return "bg-[#00ff87]/20 text-[#00ff87] border-[#00ff87]/30";
+    return "bg-primary/10 text-primary border-primary/25";
   if (state === "broken") return "bg-red-500/20 text-red-400 border-red-500/30";
   return "bg-[#1e2530] text-[#94a3b8] border-[#1e2530]";
 }
 
 export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
-  const target = data.target_seconds || 1;
-  const progress = Math.min((data.hold_seconds / target) * 100, 100);
+  const holdSeconds = Number.isFinite(data.hold_seconds) ? data.hold_seconds : 0;
+  const target = Number.isFinite(data.target_seconds) && data.target_seconds! > 0 ? data.target_seconds! : 1;
+  const progress = Math.min((holdSeconds / target) * 100, 100);
   const isHolding = data.hold_state === "holding";
   const angleTelemetry = getPrimaryAngle(data);
 
@@ -72,14 +75,14 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
         className={cn(
           "border rounded-xl p-4 relative overflow-hidden transition-colors duration-500",
           isHolding
-            ? "bg-[#00ff87]/5 border-[#00ff87]/20"
+            ? "bg-primary/[.05] border-primary/20"
             : "bg-[#0d1117] border-[#1e2530]",
         )}
       >
         <div
           className={cn(
             "absolute bottom-0 left-0 transition-all duration-1000 ease-linear",
-            isHolding ? "bg-[#00ff87]/10" : "bg-[#1e2530]/40",
+            isHolding ? "bg-primary/10" : "bg-[#1e2530]/40",
           )}
           style={{ width: `${progress}%`, height: "100%" }}
         />
@@ -89,22 +92,22 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
             transition={{ repeat: isHolding ? Infinity : 0, duration: 1 }}
             className="text-7xl font-black font-mono text-white leading-none tabular-nums"
           >
-            {formatTime(data.hold_seconds)}
+            {formatTime(holdSeconds)}
           </motion.span>
           <div className="pb-1 flex flex-col">
-            {data.target_seconds && (
+            {Number.isFinite(data.target_seconds) && data.target_seconds! > 0 && (
               <span className="text-2xl font-bold font-mono text-[#4a5568]">
-                / {formatTime(data.target_seconds)}
+                / {formatTime(data.target_seconds!)}
               </span>
             )}
             <span className="text-[10px] text-[#4a5568] uppercase tracking-widest">
               hold time
             </span>
           </div>
-          {data.form_score !== null && (
+          {Number.isFinite(data.form_score) && (
             <div className="ml-auto pb-1 text-right">
-              <div className="text-2xl font-bold font-mono text-[#00ff87]">
-                {Math.round(data.form_score)}
+              <div className="text-2xl font-bold font-mono text-primary">
+                {Math.round(data.form_score!)}
               </div>
               <div className="text-[10px] text-[#4a5568] uppercase tracking-widest">
                 form score
@@ -119,7 +122,7 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
             <div
               className={cn(
                 "h-full rounded-full transition-all duration-1000",
-                isHolding ? "bg-[#00ff87]" : "bg-[#2d3748]",
+                isHolding ? "bg-primary" : "bg-[#2d3748]",
               )}
               style={{ width: `${progress}%` }}
             />
@@ -141,6 +144,16 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           highlight
         />
         <DataCell label="Breaks" value={data.break_count} />
+        <DataCell
+          label="Hold quality"
+          value={data.hold_quality ? data.hold_quality.replace(/_/g, " ").toUpperCase() : "—"}
+          highlight={data.hold_quality === "good"}
+        />
+        <DataCell
+          label="Posture"
+          value={data.posture_ok ? "OK" : data.posture_issues.length ? data.posture_issues.join(", ") : "—"}
+          highlight={data.posture_ok}
+        />
         <DataCell label="Good Seconds" value={formatTime(data.good_seconds)} />
         <DataCell
           label="Flawed Seconds"
@@ -163,7 +176,8 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           value={data.calibrated ? "YES" : "NO"}
           highlight={data.calibrated}
         />
-        <DataCell label="Elapsed" value={`${Math.round(data.elapsed_time)}s`} />
+        <DataCell label="Elapsed" value={Number.isFinite(data.elapsed_time) ? `${Math.round(data.elapsed_time)}s` : "—"} />
+        {data.active_side && <DataCell label="Active side" value={data.active_side.toUpperCase()} />}
         {data.alignment_angle !== undefined &&
           data.alignment_angle !== null && (
             <DataCell
@@ -192,7 +206,7 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
                 className={cn(
                   "rounded-lg px-3 py-2 text-xs border",
                   data.posture_ok
-                    ? "bg-[#00ff87]/10 border-[#00ff87]/20 text-[#00ff87]"
+                    ? "bg-primary/10 border-primary/20 text-primary"
                     : "bg-amber-500/10 border-amber-500/20 text-amber-300",
                 )}
               >
