@@ -251,6 +251,117 @@ button,
   animation: arena-flash 0.5s ease-out;
 }
 
+.analytics-screen {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  background: #121922;
+}
+
+.analytics-screen > header {
+  flex: none;
+}
+
+.analytics-content {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 1rem;
+}
+
+.analytics-details {
+  display: flex;
+  flex-direction: column;
+  gap: .85rem;
+  max-width: 1000px;
+  margin: 0 auto;
+}
+
+.analytics-card {
+  border: 1px solid hsl(211 22% 24% / .7);
+  border-radius: 1rem;
+  background: #171f29;
+  padding: 1rem;
+}
+
+@media (min-width: 1024px) {
+  .analytics-content {
+    padding: 1.25rem;
+  }
+}
+
+@media (max-width: 767px) {
+  .analytics-content {
+    padding: .75rem;
+  }
+}
+
+@media (max-width: 639px) {
+  .session-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "exit title title end"
+      "voice . time analytics";
+    align-items: center;
+    gap: .5rem .55rem;
+    padding: .625rem .75rem;
+  }
+
+  .session-header-exit {
+    grid-area: exit;
+    white-space: nowrap;
+  }
+
+  .session-header-divider {
+    display: none;
+  }
+
+  .session-header-title {
+    grid-area: title;
+    min-width: 0;
+  }
+
+  .session-header-title > div {
+    flex-wrap: wrap;
+    row-gap: .25rem;
+    font-size: 8px;
+    line-height: 1.3;
+    letter-spacing: .1em;
+  }
+
+  .session-header-voice {
+    grid-area: voice;
+    justify-self: start;
+    white-space: nowrap;
+  }
+
+  .session-header-progress {
+    display: none !important;
+  }
+
+  .session-header-time {
+    display: block !important;
+    grid-area: time;
+    min-width: 0;
+    font-size: 11px;
+  }
+
+  .session-header-analytics {
+    grid-area: analytics;
+    justify-self: end;
+    padding: .375rem;
+  }
+
+  .session-header-end {
+    grid-area: end;
+    white-space: nowrap;
+    padding: .375rem .55rem;
+    letter-spacing: .08em;
+  }
+}
+
 input[type="number"]::-webkit-inner-spin-button,
 input[type="number"]::-webkit-outer-spin-button {
   opacity: 1;
