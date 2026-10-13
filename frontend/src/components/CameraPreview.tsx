@@ -12,6 +12,7 @@ interface CameraPreviewProps {
   landmarks?: PoseLandmark[];
   landmarksVisible?: boolean;
   poseDetected?: boolean;
+  angleAnnotation?: { label: string; value: number } | null;
   /** Bottom overlay stats */
   children?: React.ReactNode;
 }
@@ -83,6 +84,7 @@ export function CameraPreview({
   landmarks = [],
   landmarksVisible = false,
   poseDetected = false,
+  angleAnnotation = null,
 }: CameraPreviewProps) {
   const landmarkCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -155,7 +157,9 @@ export function CameraPreview({
       context.beginPath();
       context.arc(point.x, point.y, 4.4, 0, Math.PI * 2);
       context.fill();
-      context.fillStyle = "rgba(255, 126, 91, 1)";
+      // No detector-side joint fault is present in the current socket contract;
+      // keep landmarks neutral rather than implying a red corrective cue.
+      context.fillStyle = "rgba(214, 255, 52, 1)";
       context.beginPath();
       context.arc(point.x, point.y, 2.7, 0, Math.PI * 2);
       context.fill();
@@ -194,6 +198,22 @@ export function CameraPreview({
         className="pointer-events-none absolute inset-0 z-20 h-full w-full"
         aria-label="Live body landmarks"
       />
+
+      {permission === "granted" &&
+        poseDetected &&
+        angleAnnotation &&
+        Number.isFinite(angleAnnotation.value) && (
+          <div
+            data-testid="camera-angle-annotation"
+            aria-label={`${angleAnnotation.label}: ${Math.round(angleAnnotation.value)} degrees`}
+            className="absolute right-3 top-3 z-30 rounded-lg border border-white/10 bg-[#10151d]/85 px-3 py-2 text-[10px] font-bold uppercase tracking-wider text-slate-300 shadow-lg backdrop-blur"
+          >
+            <span>{angleAnnotation.label}</span>
+            <span className="ml-2 font-mono text-sm text-primary">
+              {Math.round(angleAnnotation.value)}°
+            </span>
+          </div>
+        )}
 
       {/* Hidden canvas for capturing frames */}
       <canvas ref={canvasRef} className="hidden absolute" />
