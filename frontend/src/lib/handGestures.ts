@@ -1,3 +1,12 @@
+/**
+ * Pure helpers for hand-gesture control (no React, no MediaPipe imports) so
+ * the logic stays easy to reason about and test.
+ *
+ * Landmarks follow MediaPipe's 21-point hand model:
+ *   0 wrist | 5-8 index | 9-12 middle | 13-16 ring | 17-20 pinky
+ * (…6 = index PIP, 8 = index tip, 12 = middle tip, etc.)
+ */
+
 export interface Pt {
   x: number;
   y: number;
@@ -41,39 +50,128 @@ export function isHandUpright(lm: Pt[]): boolean {
 }
 
 /**
+ * Cursor speed - the hand-mouse equivalent of mouse DPI.
+ *
+ * `gain` is how many times larger the on-screen movement is than the hand's
+ * movement across the camera view (1 = hand crossing the whole camera view
+ * crosses the whole screen). The old fixed mapping was ~1.43. Higher = less
+ * arm movement but more amplified tremor (the filter below compensates).
+ */
+export const SPEED_LEVELS = [1.4, 1.7, 2.0, 2.4, 2.9] as const;
+export const MIN_SPEED_LEVEL = 1;
+export const MAX_SPEED_LEVEL = SPEED_LEVELS.length;
+export const DEFAULT_SPEED_LEVEL = 3;
+
+export const clampSpeedLevel = (n: number) =>
+  Math.min(MAX_SPEED_LEVEL, Math.max(MIN_SPEED_LEVEL, Math.round(n) || DEFAULT_SPEED_LEVEL));
+
+export const gainForLevel = (level: number) =>
+  SPEED_LEVELS[clampSpeedLevel(level) - 1];
+
+const REFERENCE_ASPECT = 4 / 3; // the 640x480 frame the speed levels were tuned on
+const CURSOR_CENTER = { x: 0.5, y: 0.45 }; // where a relaxed pointing hand sits
+
+/**
  * Camera-space (raw, un-mirrored) point → viewport pixels.
  * - x is flipped so the cursor behaves like a mirror: move your hand to your
  *   right and the cursor goes right.
- * - Only the inner part of the camera view is used, so you can reach the
- *   screen edges without stretching your arm out of frame.
+ * - The mapping is centred on a relaxed hand position and scaled by `gain`,
+ *   so you can reach the screen edges without stretching your arm out of frame.
+ * - Horizontal and vertical are scaled so the same physical hand movement
+ *   gives the same number of pixels both ways (the camera is 4:3, the screen
+ *   usually isn't), which makes the cursor feel like one mouse, not two.
  */
 export function mapToViewport(
   p: Pt,
   width: number,
   height: number,
+  gain: number = gainForLevel(DEFAULT_SPEED_LEVEL),
+  cameraAspect: number = REFERENCE_ASPECT, // video width / height
 ): { x: number; y: number } {
   const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
-  const u = clamp01((1 - p.x - 0.15) / 0.7);
-  const v = clamp01((p.y - 0.1) / 0.7);
+  // A wider camera frame (16:9) shrinks horizontal hand movement in normalised
+  // units, so widen the gain to keep the same feel as the 4:3 reference.
+  const gx = gain * (cameraAspect / REFERENCE_ASPECT);
+  const gy = Math.min(gain * 1.6, (gain * (width / Math.max(1, height))) / REFERENCE_ASPECT);
+  const u = clamp01(CURSOR_CENTER.x + (0.5 - p.x) * gx);
+  const v = clamp01(CURSOR_CENTER.y + (p.y - CURSOR_CENTER.y) * gy);
   return { x: u * width, y: v * height };
 }
 
 /**
- * Speed-adaptive smoothing: heavy smoothing when the hand is nearly still
- * (kills jitter so dwell-clicking is steady), light smoothing when it moves
- * fast (so the cursor doesn't lag).
+ * Centre of the palm (wrist + the four knuckles). Averaging five landmarks
+ * makes it far steadier than any single one - used to drive scrolling.
  */
-export function smoothPoint(
-  prev: { x: number; y: number } | null,
-  next: { x: number; y: number },
-): { x: number; y: number } {
-  if (!prev) return next;
-  const d = Math.hypot(next.x - prev.x, next.y - prev.y);
-  const alpha = Math.min(0.7, Math.max(0.15, 0.15 + d / 250));
-  return {
-    x: prev.x + (next.x - prev.x) * alpha,
-    y: prev.y + (next.y - prev.y) * alpha,
-  };
+export function palmCenter(lm: Pt[]): Pt {
+  const ids = [0, 5, 9, 13, 17];
+  let x = 0;
+  let y = 0;
+  for (const i of ids) {
+    x += lm[i].x;
+    y += lm[i].y;
+  }
+  return { x: x / ids.length, y: y / ids.length };
+}
+
+/**
+ * One-Euro filter (Casiez et al., CHI 2012) for a 2-D point.
+ *
+ * The cutoff frequency rises with speed: nearly still → very low cutoff, so
+ * hand tremor and landmark noise are removed and the cursor sits perfectly
+ * steady (what dwell-clicking needs); moving fast → high cutoff, so the
+ * cursor keeps up with almost no lag. It is time-based, so it behaves the same
+ * at 20, 30 or 60 detections per second.
+ */
+export class OneEuro2D {
+  private x: Pt | null = null;
+  private dx: Pt = { x: 0, y: 0 };
+  private t = 0;
+
+  constructor(
+    private readonly minCutoff: number, // Hz at rest - lower = steadier
+    private readonly beta: number, // cutoff gained per unit/s - higher = less lag
+    private readonly dCutoff = 1.5, // Hz for the speed estimate
+    private readonly speedFloor = 0, // units/s treated as noise (no extra cutoff)
+  ) {}
+
+  reset() {
+    this.x = null;
+  }
+
+  private static alpha(cutoff: number, dt: number) {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / dt);
+  }
+
+  filter(p: Pt, tMs: number): Pt {
+    if (!this.x) {
+      this.x = { ...p };
+      this.dx = { x: 0, y: 0 };
+      this.t = tMs;
+      return { ...p };
+    }
+    const dt = Math.min(0.1, Math.max(0.001, (tMs - this.t) / 1000));
+    this.t = tMs;
+
+    const ad = OneEuro2D.alpha(this.dCutoff, dt);
+    const rx = (p.x - this.x.x) / dt;
+    const ry = (p.y - this.x.y) / dt;
+    this.dx = {
+      x: this.dx.x + ad * (rx - this.dx.x),
+      y: this.dx.y + ad * (ry - this.dx.y),
+    };
+
+    const speed = Math.hypot(this.dx.x, this.dx.y);
+    const a = OneEuro2D.alpha(
+      this.minCutoff + this.beta * Math.max(0, speed - this.speedFloor),
+      dt,
+    );
+    this.x = {
+      x: this.x.x + a * (p.x - this.x.x),
+      y: this.x.y + a * (p.y - this.x.y),
+    };
+    return { ...this.x };
+  }
 }
 
 /**
