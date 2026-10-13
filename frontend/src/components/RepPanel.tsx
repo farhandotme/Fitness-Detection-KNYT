@@ -27,6 +27,8 @@ function DataCell({
   highlight?: boolean;
   dim?: boolean;
 }) {
+  const safeValue =
+    typeof value === "number" && !Number.isFinite(value) ? "—" : value;
   return (
     <div className="bg-[#101d26] border border-white/10 rounded-xl p-3 flex flex-col gap-1.5">
       <span className="text-[10px] font-bold tracking-widest uppercase text-slate-500">
@@ -42,7 +44,7 @@ function DataCell({
               : "text-slate-200",
         )}
       >
-        {value ?? "—"}
+        {safeValue ?? "—"}
       </span>
     </div>
   );
@@ -67,12 +69,12 @@ function stageBadgeStyle(stage: string) {
 }
 
 export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
-  const target = data.target_reps || 1;
-  const progress = Math.min((data.rep_count / target) * 100, 100);
-  const goodPct =
-    data.rep_count > 0
-      ? Math.round((data.good_reps / data.rep_count) * 100)
-      : 0;
+  const repCount = Number.isFinite(data.rep_count) ? data.rep_count : 0;
+  const target =
+    Number.isFinite(data.target_reps) && data.target_reps! > 0
+      ? data.target_reps!
+      : 1;
+  const progress = Math.min((repCount / target) * 100, 100);
   const angleTelemetry = getPrimaryAngle(data);
 
   return (
@@ -104,18 +106,18 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
         <div className="relative z-10 flex items-end gap-3">
           <AnimatePresence mode="wait">
             <motion.span
-              key={data.rep_count}
+              key={repCount}
               initial={{ y: -12, opacity: 0 }}
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 12, opacity: 0 }}
               transition={{ duration: 0.15 }}
               className="text-7xl font-black font-mono text-slate-100 leading-none tabular-nums"
             >
-              {data.rep_count}
+              {repCount}
             </motion.span>
           </AnimatePresence>
           <div className="pb-1 flex flex-col">
-            {data.target_reps && (
+            {Number.isFinite(data.target_reps) && data.target_reps! > 0 && (
               <span className="text-2xl font-bold font-mono text-slate-500">
                 / {data.target_reps}
               </span>
@@ -124,16 +126,14 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
               reps
             </span>
           </div>
-          {data.rep_count > 0 && (
-            <div className="ml-auto pb-1 text-right">
-              <div className="text-2xl font-bold font-mono text-primary">
-                {goodPct}%
-              </div>
-              <div className="text-[10px] text-slate-500 uppercase tracking-widest">
-                good form
-              </div>
+          <div className="ml-auto pb-1 text-right">
+            <div data-testid="text-good-reps" className="text-2xl font-bold font-mono text-primary">
+              {Number.isFinite(data.good_reps) ? data.good_reps : "—"}
             </div>
-          )}
+            <div className="text-[10px] text-slate-500 uppercase tracking-widest">
+              good reps
+            </div>
+          </div>
         </div>
         {/* Every uploaded detector uses its own authoritative angle key. */}
         {angleTelemetry && (
@@ -146,11 +146,8 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
 
       {/* Data Grid */}
       <div className="grid grid-cols-2 gap-2">
-        <DataCell
-          label="Good / Flawed"
-          value={`${data.good_reps} / ${data.flawed_reps}`}
-          highlight
-        />
+        <DataCell label="Good reps" value={Number.isFinite(data.good_reps) ? data.good_reps : "—"} highlight />
+        <DataCell label="Flawed reps" value={Number.isFinite(data.flawed_reps) ? data.flawed_reps : "—"} />
         <DataCell
           label="Last Rep"
           value={
@@ -159,33 +156,36 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
               : "—"
           }
         />
-        {data.left_elbow_angle !== null && (
+        {Number.isFinite(data.left_elbow_angle) && (
           <DataCell
             label="Left Angle"
-            value={`${Math.round(data.left_elbow_angle ?? 0)}°`}
+            value={`${Math.round(data.left_elbow_angle!)}°`}
           />
         )}
-        {data.right_elbow_angle !== null && (
+        {Number.isFinite(data.right_elbow_angle) && (
           <DataCell
             label="Right Angle"
-            value={`${Math.round(data.right_elbow_angle ?? 0)}°`}
+            value={`${Math.round(data.right_elbow_angle!)}°`}
           />
         )}
         <DataCell
-          label="Speed"
-          value={
-            lastRep?.rep_classification?.replace(/_/g, " ").toUpperCase() ?? "—"
-          }
+          label="Classification"
+          value={lastRep?.rep_classification?.replace(/_/g, " ").toUpperCase() ?? "—"}
         />
+        {Number.isFinite(data.rep_avg_speed) && <DataCell label="Avg speed" value={data.rep_avg_speed!.toFixed(2)} />}
+        {lastRep?.rep_form_quality && <DataCell label="Last rep quality" value={lastRep.rep_form_quality.replace(/_/g, " ").toUpperCase()} />}
         <DataCell
           label="Rep Duration"
           value={
-            lastRep?.rep_duration != null
+            lastRep?.rep_duration != null && Number.isFinite(lastRep.rep_duration)
               ? `${lastRep.rep_duration.toFixed(1)}s`
               : "—"
           }
         />
-        <DataCell label="Elapsed" value={`${Math.round(data.elapsed_time)}s`} />
+        <DataCell
+          label="Elapsed"
+          value={Number.isFinite(data.elapsed_time) ? `${Math.round(data.elapsed_time)}s` : "—"}
+        />
         <DataCell
           label="Alignment"
           value={
