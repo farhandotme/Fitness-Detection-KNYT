@@ -137,13 +137,19 @@ export function GestureLayer() {
 
       {/* On/off + status (a real button, so touch/mouse can switch it on) and
           the hand cursor + scroll speed ("DPI") control. */}
-      <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2">
+      <div className="fixed right-4 top-20 z-50 flex max-w-[calc(100vw-2rem)] flex-wrap items-center justify-end gap-2">
         <button
           type="button"
           onClick={() => setHandControlEnabled(!enabled)}
           aria-pressed={enabled}
           data-testid="button-toggle-hand-control"
-          title={failed ? (cameraError ?? "Hand model failed to load") : undefined}
+          title={
+            failed
+              ? (cameraError ?? "Hand model failed to load")
+              : enabled && !starting
+                ? "Point and hold to move the cursor and click"
+                : undefined
+          }
           className={cn(
             "flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest backdrop-blur-md transition-colors",
             failed
@@ -163,7 +169,7 @@ export function GestureLayer() {
           {!enabled && "Hand control off"}
           {enabled && failed && (cameraError ?? "Hand control unavailable")}
           {enabled && starting && "Starting hand control…"}
-          {enabled && !failed && !starting && "Hand control on · point & hold to click"}
+          {enabled && !failed && !starting && "Hand control on"}
         </button>
 
         {enabled && !failed && (
