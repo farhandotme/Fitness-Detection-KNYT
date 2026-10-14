@@ -90,6 +90,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
 
   const socketRef = useRef<WebSocket | null>(null);
   const frameInFlightRef = useRef(false);
+  const frameSentAtRef = useRef(0);
   const dataExpiryRef = useRef<number | null>(null);
 
   const start = useCallback(
@@ -213,8 +214,16 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
       // Never queue a second image behind an image still being processed.
       // Dropping a stale frame keeps the landmark response current instead
       // of creating a progressively delayed pose stream.
+      // Watchdog: if a reply never arrives, don't stay blocked forever.
+      if (
+        frameInFlightRef.current &&
+        Date.now() - frameSentAtRef.current > 5000
+      ) {
+        frameInFlightRef.current = false;
+      }
       if (socket.bufferedAmount > 0 || frameInFlightRef.current) return;
       frameInFlightRef.current = true;
+      frameSentAtRef.current = Date.now();
       socket.send(base64);
     }
   }, []);
