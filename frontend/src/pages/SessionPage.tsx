@@ -719,16 +719,15 @@ export function SessionPage() {
             </AnimatePresence>
           </div>
 
-          <LiveAngleChart samples={samples} exerciseName={exercise.name} />
-
-          {/* Development rail: useful telemetry stays below the clean camera frame. */}
-          <div className="min-h-37.5 flex-1 rounded-[1.35rem] border border-white/[.08] bg-[#151c25] p-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
+          {/* Live telemetry sits right under the (unchanged) camera frame. On wide
+              screens it becomes one horizontal strip so it always fits the space left. */}
+          <div className="flex flex-col justify-center rounded-[1.35rem] border border-white/[.08] bg-[#151c25] px-4 py-3 lg:min-h-0 lg:flex-1 xl:grid xl:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)] xl:items-center xl:gap-x-5">
+            <div className="flex min-w-0 items-start justify-between gap-3 xl:flex-col xl:items-start xl:justify-center xl:gap-2">
+              <div className="min-w-0">
                 <p className="text-[10px] font-bold uppercase tracking-[.22em] text-primary">
                   Live exercise data
                 </p>
-                <p className="mt-1 text-sm font-semibold text-white">
+                <p className="mt-1 line-clamp-2 text-sm font-semibold leading-snug text-white">
                   {data
                     ? repData?.feedback ||
                       holdData?.feedback ||
@@ -744,7 +743,7 @@ export function SessionPage() {
                 data-gesture-target
                 data-testid="button-toggle-landmarks"
                 className={cn(
-                  "flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
+                  "flex shrink-0 items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-bold uppercase tracking-widest transition-all",
                   landmarksVisible
                     ? "border-primary/35 bg-primary/10 text-primary"
                     : "border-white/15 bg-white/5 text-slate-400 hover:border-primary/30 hover:text-primary",
@@ -758,7 +757,8 @@ export function SessionPage() {
                 Landmarks {landmarksVisible ? "on" : "off"}
               </button>
             </div>
-            <div className="mt-4 grid grid-cols-2 gap-2 md:grid-cols-4">
+            <div className="min-w-0">
+            <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4 xl:mt-0">
               <SessionMetric
                 label="Pose"
                 value={poseStatus}
@@ -780,7 +780,7 @@ export function SessionPage() {
                 tone={landmarksVisible ? "good" : "neutral"}
               />
             </div>
-            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-[10px] font-bold uppercase tracking-[.14em] text-slate-500">
+            <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[10px] font-bold uppercase tracking-[.14em] text-slate-500">
               <span className="inline-flex items-center gap-1.5">
                 <Gauge className="h-3.5 w-3.5 text-accent" /> Visibility{" "}
                 {averageVisibility !== null ? `${averageVisibility}%` : "—"}
@@ -801,6 +801,7 @@ export function SessionPage() {
                 />
                 {connected ? "Telemetry live" : "Camera ready"}
               </span>
+            </div>
             </div>
           </div>
         </div>
@@ -823,7 +824,7 @@ export function SessionPage() {
               onClose={() => setAnalyticsOpen(false)}
             />
           ) : <div
-            className="flex-1 overflow-y-auto p-4 space-y-4"
+            className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 lg:pt-7 [@media(max-height:760px)]:gap-2 [@media(max-height:760px)]:p-3 lg:[@media(max-height:760px)]:pt-7 lg:[@media(max-height:700px)]:pt-6 lg:[@media(max-height:700px)]:pb-2"
             style={{
               scrollbarWidth: "thin",
               scrollbarColor: "hsl(var(--primary) / .3) transparent",
@@ -852,21 +853,27 @@ export function SessionPage() {
                   stays local to this session
                 </div>
               </div>
-            ) : panelData ? (
-              exercise.mode === "reps" ? (
+            ) : (
+              <>
+              {panelData ? (
+              <div className="shrink-0">
+              {exercise.mode === "reps" ? (
                 <RepPanel
+                  compact
                   data={panelData as typeof repData}
                   lastRep={lastRep}
                   exerciseName={exercise.name}
                 />
               ) : (
                 <HoldPanel
+                  compact
                   data={panelData as typeof holdData}
                   exerciseName={exercise.name}
                 />
-              )
+              )}
+              </div>
             ) : (
-              <div className="flex flex-col items-center justify-center h-48 text-center">
+              <div className="flex shrink-0 flex-col items-center justify-center py-5 text-center">
                 <div className="relative mb-5 flex h-16 w-16 items-center justify-center rounded-full border border-accent/25 bg-accent/5">
                   <Activity className="h-7 w-7 text-accent" />
                   <span className="absolute inset-0 rounded-full border border-accent/20 animate-ping" />
@@ -906,6 +913,9 @@ export function SessionPage() {
                   </p>
                 )}
               </div>
+            )}
+              <LiveAngleChart samples={samples} exerciseName={exercise.name} className="lg:min-h-[170px] lg:flex-1 lg:[@media(min-height:701px)_and_(max-height:760px)]:min-h-[120px] lg:[@media(max-height:700px)]:min-h-[96px]" />
+              </>
             )}
           </div>}
 
@@ -951,7 +961,7 @@ function SessionMetric({
   tone?: "good" | "warn" | "accent" | "neutral";
 }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-black/15 px-3 py-2.5">
+    <div className="min-w-0 rounded-xl border border-white/10 bg-black/15 px-3 py-2">
       <p className="text-[9px] font-bold uppercase tracking-[.16em] text-slate-500">
         {label}
       </p>
