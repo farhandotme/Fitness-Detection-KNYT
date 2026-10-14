@@ -14,6 +14,8 @@ interface RepPanelProps {
     feedback: string | null;
   } | null;
   exerciseName: string;
+  /** Dense two-column layout used by the live session page so everything fits on one screen. */
+  compact?: boolean;
 }
 
 function DataCell({
@@ -21,7 +23,9 @@ function DataCell({
   value,
   highlight = false,
   dim = false,
+  compact = false,
 }: {
+  compact?: boolean;
   label: string;
   value: React.ReactNode;
   highlight?: boolean;
@@ -30,13 +34,14 @@ function DataCell({
   const safeValue =
     typeof value === "number" && !Number.isFinite(value) ? "—" : value;
   return (
-    <div className="bg-[#101d26] border border-white/10 rounded-xl p-3 flex flex-col gap-1.5">
+    <div className={cn("bg-[#101d26] border border-white/10 rounded-xl flex flex-col", compact ? "min-w-0 px-3 py-2 gap-1 [@media(max-height:760px)]:py-1.5 [@media(max-height:760px)]:gap-0.5 [@media(max-height:700px)]:!py-1" : "p-3 gap-1.5")}>
       <span className="text-[10px] font-bold tracking-widest uppercase text-slate-500">
         {label}
       </span>
       <span
         className={cn(
           "text-sm font-bold font-mono leading-none",
+          compact && "truncate",
           highlight
             ? "text-primary"
             : dim
@@ -68,7 +73,7 @@ function stageBadgeStyle(stage: string) {
   return "bg-white/5 text-slate-500 border-white/10";
 }
 
-export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
+export function RepPanel({ data, lastRep, exerciseName, compact = false }: RepPanelProps) {
   const repCount = Number.isFinite(data.rep_count) ? data.rep_count : 0;
   const target =
     Number.isFinite(data.target_reps) && data.target_reps! > 0
@@ -77,9 +82,7 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
   const progress = Math.min((repCount / target) * 100, 100);
   const angleTelemetry = getPrimaryAngle(data);
 
-  return (
-    <div className="flex flex-col gap-3">
-      {/* Header Row: exercise label + stage */}
+  const header = (
       <div className="flex items-center justify-between">
         <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
           {exerciseName}
@@ -95,9 +98,9 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
           </span>
         )}
       </div>
-
-      {/* Big Rep Counter */}
-      <div className="bg-[#101d26] border border-white/10 rounded-xl p-4 relative overflow-hidden">
+  );
+  const counter = (
+      <div className={cn("bg-[#101d26] border border-white/10 rounded-xl relative overflow-hidden", compact ? "flex flex-col justify-center p-4 [@media(max-height:760px)]:p-3" : "p-4")}>
         {/* Progress fill */}
         <div
           className="absolute bottom-0 left-0 bg-primary/8 transition-all duration-500 ease-out"
@@ -111,7 +114,7 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
               animate={{ y: 0, opacity: 1 }}
               exit={{ y: 12, opacity: 0 }}
               transition={{ duration: 0.15 }}
-              className="text-7xl font-black font-mono text-slate-100 leading-none tabular-nums"
+              className={cn("font-black font-mono text-slate-100 leading-none tabular-nums", compact ? "text-6xl [@media(max-height:760px)]:text-5xl [@media(max-height:700px)]:text-4xl" : "text-7xl")}
             >
               {repCount}
             </motion.span>
@@ -143,12 +146,13 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
           />
         )}
       </div>
-
-      {/* Data Grid */}
-      <div className="grid grid-cols-2 gap-2">
-        <DataCell label="Good reps" value={Number.isFinite(data.good_reps) ? data.good_reps : "—"} highlight />
-        <DataCell label="Flawed reps" value={Number.isFinite(data.flawed_reps) ? data.flawed_reps : "—"} />
+  );
+  const dataGrid = (
+      <div className={cn("grid gap-2", compact ? "grid-cols-3 xl:grid-cols-4" : "grid-cols-2")}>
+        <DataCell compact={compact} label="Good reps" value={Number.isFinite(data.good_reps) ? data.good_reps : "—"} highlight />
+        <DataCell compact={compact} label="Flawed reps" value={Number.isFinite(data.flawed_reps) ? data.flawed_reps : "—"} />
         <DataCell
+          compact={compact}
           label="Last Rep"
           value={
             lastRep
@@ -158,23 +162,27 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
         />
         {Number.isFinite(data.left_elbow_angle) && (
           <DataCell
+          compact={compact}
             label="Left Angle"
             value={`${Math.round(data.left_elbow_angle!)}°`}
           />
         )}
         {Number.isFinite(data.right_elbow_angle) && (
           <DataCell
+          compact={compact}
             label="Right Angle"
             value={`${Math.round(data.right_elbow_angle!)}°`}
           />
         )}
         <DataCell
+          compact={compact}
           label="Classification"
           value={lastRep?.rep_classification?.replace(/_/g, " ").toUpperCase() ?? "—"}
         />
-        {Number.isFinite(data.rep_avg_speed) && <DataCell label="Avg speed" value={data.rep_avg_speed!.toFixed(2)} />}
-        {lastRep?.rep_form_quality && <DataCell label="Last rep quality" value={lastRep.rep_form_quality.replace(/_/g, " ").toUpperCase()} />}
+        {Number.isFinite(data.rep_avg_speed) && <DataCell compact={compact} label="Avg speed" value={data.rep_avg_speed!.toFixed(2)} />}
+        {lastRep?.rep_form_quality && <DataCell compact={compact} label="Last rep quality" value={lastRep.rep_form_quality.replace(/_/g, " ").toUpperCase()} />}
         <DataCell
+          compact={compact}
           label="Rep Duration"
           value={
             lastRep?.rep_duration != null && Number.isFinite(lastRep.rep_duration)
@@ -183,10 +191,12 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
           }
         />
         <DataCell
+          compact={compact}
           label="Elapsed"
           value={Number.isFinite(data.elapsed_time) ? `${Math.round(data.elapsed_time)}s` : "—"}
         />
         <DataCell
+          compact={compact}
           label="Alignment"
           value={
             data.alignment_ok
@@ -196,8 +206,9 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
           highlight={data.alignment_ok}
         />
       </div>
-
-      {/* Feedback chips */}
+  );
+  const cues = (
+    <>
       {(data.framing_message ||
         data.alignment_issue ||
         (!data.position_ok && data.position_message)) && (
@@ -224,8 +235,9 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
           </div>
         </div>
       )}
-
-      {/* Coach Feedback */}
+    </>
+  );
+  const feedback = (
       <div className="bg-[#101d26] border border-white/10 rounded-xl p-3">
         <span className="text-[10px] font-bold tracking-widest uppercase text-slate-500 block mb-2">
           Coach Feedback
@@ -240,6 +252,31 @@ export function RepPanel({ data, lastRep, exerciseName }: RepPanelProps) {
                 : "Tracking active — begin your reps."}
         </p>
       </div>
+  );
+
+  if (compact) {
+    return (
+      <div className="flex flex-col gap-3 [@media(max-height:760px)]:gap-2">
+        <div className="grid grid-cols-2 gap-3 [@media(max-height:760px)]:gap-2">
+          {counter}
+          <div className="flex min-w-0 flex-col gap-2">
+            {header}
+            {cues}
+            {feedback}
+          </div>
+        </div>
+        {dataGrid}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {header}
+      {counter}
+      {dataGrid}
+      {cues}
+      {feedback}
     </div>
   );
 }
