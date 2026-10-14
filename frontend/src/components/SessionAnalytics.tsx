@@ -1,7 +1,7 @@
 import { X, Activity, TrendingUp } from "lucide-react";
 import { formatTime } from "@/utils/formatTime";
 import type { ExerciseMode } from "@/config/exercises";
-import { getPrimaryAngle } from "@/utils/angleTelemetry";
+import { getPrimaryAngle, getArmAngle } from "@/utils/angleTelemetry";
 import { cn } from "@/lib/utils";
 
 export interface TelemetrySample {
@@ -392,8 +392,8 @@ export function toTelemetrySample(value: any): TelemetrySample | null {
     holdSeconds: finite(value.hold_seconds),
     angle: primaryAngle?.value ?? angleValue,
     angleLabel: primaryAngle?.label ?? null,
-    leftAngle: finite(value.left_elbow_angle) ?? finite(value.left_knee_angle) ?? finite(value.left_hip_angle) ?? finite(value.left_angle) ?? finite(value.left_thigh_angle) ?? finite(value.left_arm_reach_angle) ?? finite(value.left_leg_reach_angle),
-    rightAngle: finite(value.right_elbow_angle) ?? finite(value.right_knee_angle) ?? finite(value.right_hip_angle) ?? finite(value.right_angle) ?? finite(value.right_thigh_angle) ?? finite(value.right_arm_reach_angle) ?? finite(value.right_leg_reach_angle),
+    leftAngle: finite(value.left_elbow_angle) ?? getArmAngle(value.left_arm) ?? finite(value.left_knee_angle) ?? finite(value.left_hip_angle) ?? finite(value.left_angle) ?? finite(value.left_thigh_angle) ?? finite(value.left_arm_reach_angle) ?? finite(value.left_leg_reach_angle),
+    rightAngle: finite(value.right_elbow_angle) ?? getArmAngle(value.right_arm) ?? finite(value.right_knee_angle) ?? finite(value.right_hip_angle) ?? finite(value.right_angle) ?? finite(value.right_thigh_angle) ?? finite(value.right_arm_reach_angle) ?? finite(value.right_leg_reach_angle),
     good: finite(value.good_reps) ?? finite(value.good_seconds),
     flawed: finite(value.flawed_reps) ?? finite(value.flawed_seconds),
     stage: typeof value.stage === "string" ? value.stage : typeof value.hold_state === "string" ? value.hold_state : null,
