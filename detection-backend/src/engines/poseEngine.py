@@ -30,11 +30,15 @@ MODEL_PATH = str(
 # it means "reject non-human junk" and "keep finding the real person at
 # hard angles" are now two independent knobs instead of one knob you have
 # to compromise on.
-DEFAULT_MIN_DETECTION_CONFIDENCE = 0.5
-DEFAULT_MIN_PRESENCE_CONFIDENCE = 0.5
-DEFAULT_MIN_TRACKING_CONFIDENCE = 0.5
+# Slightly below MediaPipe's 0.5 defaults so hard framings (close-up upper
+# body, lying down, side-on, partial occlusion) are still picked up. The
+# plausibility filter below is what rejects non-human junk, so this knob can
+# afford to be a little more permissive.
+DEFAULT_MIN_DETECTION_CONFIDENCE = 0.4
+DEFAULT_MIN_PRESENCE_CONFIDENCE = 0.4
+DEFAULT_MIN_TRACKING_CONFIDENCE = 0.4
 
-MAX_HOLD_FRAMES = 4
+MAX_HOLD_FRAMES = 6
 
 # --- Human-plausibility filter -------------------------------------------
 # Runs on top of whatever MediaPipe returns, so it can reject a
@@ -54,8 +58,8 @@ MIN_AVERAGE_VISIBILITY = 0.4
 # frame. These are deliberately loose -- a backstop against degenerate
 # fits, not a precise body-size measurement (normalized x/y aren't on the
 # same physical scale unless the frame is square).
-MIN_TORSO_FRACTION_OF_FRAME = 0.03
-MAX_TORSO_FRACTION_OF_FRAME = 0.9
+MIN_TORSO_FRACTION_OF_FRAME = 0.015
+MAX_TORSO_FRACTION_OF_FRAME = 1.3
 
 # --- Temporal jump rejection (VIDEO mode only) ----------------------------
 # A real hip-center can't teleport across most of the frame between two
@@ -264,24 +268,46 @@ class PoseEngine:
     # -- plausibility & jump filtering ---------------------------------------
 
     def _looks_human(self, landmarks: list[NormalizedLandmark]) -> bool:
+        """Accept a detection if it plausibly shows a person.
+
+        The old check demanded two of the four torso corners AND a 0.4
+        average visibility over all 33 landmarks. Any framing that cuts the
+        body off (upper-body exercises with the camera close, legs out of
+        frame, lying/floor work, side-on) drags that average down and the
+        genuine person was thrown away -- "body not detected". Here we judge
+        by the landmarks that ARE visible instead of penalising the ones
+        that are legitimately out of frame.
+        """
         visibilities = [getattr(lm, "visibility", 0.0) or 0.0 for lm in landmarks]
+        thr = self.core_landmark_visibility_threshold
 
-        core_visible = sum(
-            1
-            for idx in _CORE_LANDMARKS
-            if visibilities[idx] >= self.core_landmark_visibility_threshold
-        )
-        if core_visible < self.min_core_landmarks_visible:
+        visible_idx = [i for i, v in enumerate(visibilities) if v >= thr]
+
+        core_visible = sum(1 for idx in _CORE_LANDMARKS if visibilities[idx] >= thr)
+        # Enough confident, spatially spread-out landmarks anywhere on the
+        # body counts as a person even if the torso corners are occluded.
+        spread_ok = False
+        if len(visible_idx) >= 6:
+            xs = [landmarks[i].x for i in visible_idx]
+            ys = [landmarks[i].y for i in visible_idx]
+            spread_ok = max(max(xs) - min(xs), max(ys) - min(ys)) >= 0.08
+
+        if core_visible < self.min_core_landmarks_visible and not spread_ok:
             return False
 
-        if (sum(visibilities) / len(visibilities)) < self.min_average_visibility:
+        # Average over the best-observed landmarks only.
+        best = sorted(visibilities, reverse=True)[:12]
+        if (sum(best) / len(best)) < self.min_average_visibility:
             return False
 
-        shoulder_mid = _midpoint(landmarks[LEFT_SHOULDER], landmarks[RIGHT_SHOULDER])
-        hip_mid = _midpoint(landmarks[LEFT_HIP], landmarks[RIGHT_HIP])
-        torso_span = _distance(shoulder_mid, hip_mid)
-
-        return MIN_TORSO_FRACTION_OF_FRAME <= torso_span <= MAX_TORSO_FRACTION_OF_FRAME
+        # Torso sanity check only when all four corners are trustworthy;
+        # foreshortened poses (lying, facing a floor camera) are legitimate.
+        if core_visible == len(_CORE_LANDMARKS):
+            shoulder_mid = _midpoint(landmarks[LEFT_SHOULDER], landmarks[RIGHT_SHOULDER])
+            hip_mid = _midpoint(landmarks[LEFT_HIP], landmarks[RIGHT_HIP])
+            torso_span = _distance(shoulder_mid, hip_mid)
+            return MIN_TORSO_FRACTION_OF_FRAME <= torso_span <= MAX_TORSO_FRACTION_OF_FRAME
+        return True
 
     def _filter_jump(
         self,
@@ -316,7 +342,21 @@ class PoseEngine:
     def _hip_center(
         landmarks: list[NormalizedLandmark],
     ) -> Optional[tuple[float, float]]:
-        return _midpoint(landmarks[LEFT_HIP], landmarks[RIGHT_HIP])
+        """Tracking reference point for jump rejection.
+
+        Uses the hips when both are confidently seen. When the hips are out of
+        frame/occluded their positions are guesses that jitter wildly, which
+        used to trigger bogus "teleport" rejections, so fall back to the
+        shoulders, and to None (skip jump check) if neither is reliable.
+        """
+        def ok(*idx):
+            return all((getattr(landmarks[i], "visibility", 0.0) or 0.0) >= 0.5 for i in idx)
+
+        if ok(LEFT_HIP, RIGHT_HIP):
+            return _midpoint(landmarks[LEFT_HIP], landmarks[RIGHT_HIP])
+        if ok(LEFT_SHOULDER, RIGHT_SHOULDER):
+            return _midpoint(landmarks[LEFT_SHOULDER], landmarks[RIGHT_SHOULDER])
+        return None
 
 
 def _midpoint(a: NormalizedLandmark, b: NormalizedLandmark) -> tuple[float, float]:
