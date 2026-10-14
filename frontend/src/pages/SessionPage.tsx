@@ -13,6 +13,8 @@ import { HoldPanel } from "@/components/HoldPanel";
 import { LiveAngleChart, SessionAnalytics, toTelemetrySample, type TelemetrySample, type SessionSummary } from "@/components/SessionAnalytics";
 import { formatTime } from "@/utils/formatTime";
 import { getPrimaryAngle } from "@/utils/angleTelemetry";
+import { useWorkoutRecorder, type WorkoutRecording } from "@/hooks/useWorkoutRecorder";
+import { WorkoutReport } from "@/components/WorkoutReport";
 import {
   X,
   Play,
@@ -80,6 +82,12 @@ export function SessionPage() {
   // compute the readiness verdict from.
   const [finalStats, setFinalStats] = useState<{ good: number | null; flawed: number | null } | null>(null);
   const [analyticsOpen, setAnalyticsOpen] = useState(false);
+  const recorder = useWorkoutRecorder(defaultExercise.mode);
+  const [report, setReport] = useState<{
+    recording: WorkoutRecording;
+    completedAt: number;
+    sessionSeconds: number;
+  } | null>(null);
   const [samples, setSamples] = useState<TelemetrySample[]>([]);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const sessionStartedAtRef = useRef<number | null>(null);
@@ -99,6 +107,7 @@ export function SessionPage() {
 
   useEffect(() => {
     if (!data) return;
+    recorder.ingest(data, currentSet, target);
     const sample = toTelemetrySample(data);
     if (sample) setSamples((current) => [...current, sample].filter((point) => Date.now() - point.at <= 90_000).slice(-450));
   }, [data]);
@@ -232,6 +241,14 @@ export function SessionPage() {
         elapsed: typeof elapsed === "number" && Number.isFinite(elapsed) ? elapsed : null,
       };
       setFinalStats({ good: summary.good, flawed: summary.flawed });
+      setReport({
+        recording: recorder.build(),
+        completedAt: summary.completedAt,
+        sessionSeconds:
+          sessionStartedAtRef.current === null
+            ? 0
+            : Math.max(0, Math.round((Date.now() - sessionStartedAtRef.current) / 1000)),
+      });
       try {
         const existing = JSON.parse(window.localStorage.getItem("knyt_completed_sessions") || "[]");
         const summaries = Array.isArray(existing) ? existing.filter((item) => item && item.exerciseId && typeof item.completedAt === "number") : [];
@@ -372,84 +389,23 @@ export function SessionPage() {
   // ── Completion Screen ────────────────────────────────────────────────────────
   if (isSessionComplete) {
     const verdict = finalStats && finalStats.good !== null && finalStats.flawed !== null ? computeReadinessVerdict(finalStats.good, finalStats.flawed) : null;
+    const recording: WorkoutRecording = report?.recording ?? recorder.build();
     return (
-      <div className="min-h-dvh bg-[#10151d] text-foreground flex items-center justify-center p-6">
-        <motion.div
-          initial={{ scale: 0.9, opacity: 0 }}
-          animate={{ scale: 1, opacity: 1 }}
-          className="bg-[#0d1820] border border-primary/15 p-10 rounded-4xl text-center max-w-sm w-full shadow-2xl shadow-black/30"
-        >
-          <div className="w-20 h-20 bg-primary/10 rounded-full flex items-center justify-center mx-auto mb-6">
-            <CheckCircle2 className="w-10 h-10 text-primary" />
-          </div>
-          <h1 className="text-3xl font-black uppercase tracking-tight mb-2 text-foreground">
-            Workout Complete
-          </h1>
-          <p className="text-muted-foreground mb-6 text-sm">
-            {targetSets} sets of {exercise.name} done.
-          </p>
-
-          {verdict && (
-            <div
-              className={cn(
-                "rounded-2xl p-5 mb-6 text-left border",
-                verdict.level === "ready"
-                  ? "bg-primary/10 border-primary/30"
-                  : verdict.level === "almost"
-                    ? "bg-accent/10 border-accent/30"
-                    : "bg-white/5 border-white/10",
-              )}
-            >
-              <p
-                className={cn(
-                  "text-xs font-black uppercase tracking-widest mb-1.5",
-                  verdict.level === "ready"
-                    ? "text-primary"
-                    : verdict.level === "almost"
-                      ? "text-accent"
-                      : "text-muted-foreground",
-                )}
-              >
-                {verdict.headline}
-              </p>
-              <p className="text-sm text-muted-foreground">{verdict.detail}</p>
-            </div>
-          )}
-
-          <div className="flex flex-col gap-3">
-            {fromEvent && (
-              <button
-                onClick={() => setLocation(`/events/${fromEvent}/rooms`)}
-                data-testid="button-enter-arena"
-                className="w-full bg-primary text-primary-foreground py-3.5 rounded-xl font-black uppercase tracking-wider hover:brightness-110 transition-all flex items-center justify-center gap-2"
-              >
-                <Swords className="w-4 h-4" />
-                Enter the Arena
-              </button>
-            )}
-            <button
-              onClick={practiceAgain}
-              data-testid="button-practice-again"
-              className={cn(
-                "w-full py-3.5 rounded-xl font-black uppercase tracking-wider transition-all flex items-center justify-center gap-2",
-                fromEvent
-                  ? "bg-white/5 border border-white/10 text-foreground hover:bg-white/10"
-                  : "bg-primary text-primary-foreground hover:brightness-110",
-              )}
-            >
-              <RotateCcw className="w-4 h-4" />
-              Practice Again
-            </button>
-            <button
-              onClick={finishToHome}
-              data-testid="button-back-dashboard"
-              className="w-full py-3 rounded-xl font-bold uppercase tracking-wider text-sm text-muted-foreground hover:text-foreground transition-all"
-            >
-              {fromEvent ? "Back to Event" : "Back to Dashboard"}
-            </button>
-          </div>
-        </motion.div>
-      </div>
+      <WorkoutReport
+        exercise={exercise}
+        recording={recording}
+        verdict={verdict}
+        targetSets={targetSets}
+        target={target}
+        completedAt={report?.completedAt ?? Date.now()}
+        sessionSeconds={report?.sessionSeconds ?? 0}
+        previous={previousSummary}
+        history={historySummaries}
+        fromEvent={fromEvent}
+        onPracticeAgain={practiceAgain}
+        onEnterArena={fromEvent ? () => setLocation(`/events/${fromEvent}/rooms`) : undefined}
+        onFinish={finishToHome}
+      />
     );
   }
 
