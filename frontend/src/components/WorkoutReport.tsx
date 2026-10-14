@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { motion } from "framer-motion";
 import {
   Activity,
@@ -19,6 +19,9 @@ import {
   ShieldCheck,
   AlertTriangle,
   Scale,
+  Download,
+  FileText,
+  Loader2,
 } from "lucide-react";
 import type { ExerciseConfig } from "@/config/exercises";
 import type { WorkoutRecording, RepRecord, SetRecord, TracePoint } from "@/hooks/useWorkoutRecorder";
@@ -26,6 +29,8 @@ import type { SessionSummary } from "@/components/SessionAnalytics";
 import type { ReadinessVerdict } from "@/utils/readinessVerdict";
 import { formatTime } from "@/utils/formatTime";
 import { cn } from "@/lib/utils";
+import { WorkoutReportExport, type ExportData } from "@/components/WorkoutReportExport";
+import { exportReport, reportFileName, type ReportFormat } from "@/utils/exportReport";
 
 /* ────────────────────────────────────────────────────────────────────────── */
 /*  Domain helpers                                                            */
@@ -287,7 +292,7 @@ function SetBars({ sets, mode, targetFallback }: { sets: SetRecord[]; mode: "rep
                 )}
               </div>
             </div>
-            <div className="relative h-3.5 overflow-hidden rounded-full bg-white/6">
+            <div className="relative h-3.5 overflow-hidden rounded-full bg-white/[.06]">
               <div className="absolute inset-y-0 left-0 flex w-full">
                 <motion.div
                   className="h-full bg-primary"
@@ -309,7 +314,7 @@ function SetBars({ sets, mode, targetFallback }: { sets: SetRecord[]; mode: "rep
                 />
               </div>
               <div
-                className="absolute -inset-y-0.75 w-0.5 bg-white/70"
+                className="absolute inset-y-[-3px] w-[2px] bg-white/70"
                 style={{ left: `${Math.min(100, (target / maxTarget) * 100)}%` }}
                 title={`Target ${target}`}
               />
@@ -320,7 +325,7 @@ function SetBars({ sets, mode, targetFallback }: { sets: SetRecord[]; mode: "rep
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-[11px] text-slate-500">
         <Legend color="bg-primary" label="Solid form" />
         <Legend color="bg-accent" label="Needs work" />
-        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-0.5 bg-white/70" /> Target</span>
+        <span className="inline-flex items-center gap-1.5"><span className="h-3 w-[2px] bg-white/70" /> Target</span>
       </div>
     </div>
   );
@@ -346,7 +351,7 @@ function RepTimeline({ reps }: { reps: RepRecord[] }) {
   }
   return (
     <div>
-      <div className="flex h-36 items-end gap-0.75">
+      <div className="flex h-36 items-end gap-[3px]">
         {reps.map((r, i) => {
           const h = r.duration ? Math.max(10, (r.duration / maxDur) * 100) : 14;
           const bad = r.quality === "needs_improvement";
@@ -384,7 +389,7 @@ function RepTimeline({ reps }: { reps: RepRecord[] }) {
       </div>
       <div className="mt-4 flex flex-wrap gap-2">
         {[...tempoCounts.entries()].map(([k, v]) => (
-          <span key={k} className={cn("rounded-full border border-white/10 bg-white/4 px-2.5 py-1 text-[11px] font-semibold", tempoTone(k === "unrated" ? null : k))}>
+          <span key={k} className={cn("rounded-full border border-white/10 bg-white/[.04] px-2.5 py-1 text-[11px] font-semibold", tempoTone(k === "unrated" ? null : k))}>
             {v}× {tempoLabel(k === "unrated" ? null : k)}
           </span>
         ))}
@@ -639,6 +644,78 @@ export function WorkoutReport(props: WorkoutReportProps) {
   const verdictTone =
     verdict?.level === "ready" ? "text-primary" : verdict?.level === "almost" ? "text-amber-300" : "text-accent";
 
+  // ── Download (light-theme PNG / PDF) ───────────────────────────────────────
+  const exportRef = useRef<HTMLDivElement>(null);
+  const [exporting, setExporting] = useState<ReportFormat | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const totalTimeLabel = fmtDuration(sessionSeconds || recording.activeSeconds);
+  const repDurations = recording.reps.map((r) => r.duration).filter((d): d is number => d !== null && d > 0);
+  const exportData: ExportData = {
+    exerciseName: exercise.name,
+    isReps,
+    unit,
+    dateLabel: when
+      .toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+      .toUpperCase(),
+    accuracy: stats.accuracy,
+    verdictHeadline: verdict?.headline ?? null,
+    verdictDetail:
+      verdict?.detail ??
+      `You completed ${stats.total} ${unit} across ${recording.sets.length} set${recording.sets.length === 1 ? "" : "s"}.`,
+    verdictLevel: verdict?.level === "ready" ? "ready" : verdict?.level === "almost" ? "almost" : "other",
+    totalReps: stats.total,
+    targetTotal: stats.targetTotal,
+    setsDone: stats.setsDone,
+    targetSets,
+    good: stats.good,
+    flawed: stats.flawed,
+    totalTime: totalTimeLabel,
+    restTime: restSeconds > 0 ? fmtDuration(restSeconds) : null,
+    avgTempo: stats.avgRep !== null ? `${stats.avgRep.toFixed(1)}s` : null,
+    kcal,
+    fatGrams,
+    weightKg,
+    met,
+    volumeLine: `${stats.total} ${unit} · ${recording.sets.length} set${recording.sets.length === 1 ? "" : "s"} · ${totalTimeLabel}`,
+    sets: recording.sets,
+    setTargetFallback: target,
+    reps: recording.reps,
+    trace: recording.trace,
+    muscles: muscles,
+    issues: recording.issues,
+    prevAccuracy: prevAcc,
+    holdBest: !isReps ? fmtDuration(holdBest) : null,
+    fastest: repDurations.length ? `${Math.min(...repDurations).toFixed(1)}s` : null,
+    slowest: repDurations.length ? `${Math.max(...repDurations).toFixed(1)}s` : null,
+    angleStats:
+      stats.minAngle !== null
+        ? {
+            min: stats.minAngle,
+            max: stats.maxAngle,
+            rom: stats.avgRom,
+            gap:
+              stats.leftMean !== null && stats.rightMean !== null
+                ? Math.abs(stats.leftMean - stats.rightMean)
+                : null,
+          }
+        : null,
+  };
+
+  const handleDownload = async (format: ReportFormat) => {
+    if (!exportRef.current || exporting) return;
+    setExportError(null);
+    setExporting(format);
+    try {
+      await exportReport(exportRef.current, format, reportFileName(exercise.name, completedAt, format));
+    } catch (err) {
+      console.error("Report export failed", err);
+      setExportError("Couldn't create the file. Please try again.");
+    } finally {
+      setExporting(null);
+    }
+  };
+
   return (
     <div className="min-h-dvh bg-[#0a1017] text-foreground">
       {/* ambient glow */}
@@ -662,11 +739,17 @@ export function WorkoutReport(props: WorkoutReportProps) {
             <ArrowLeft className="h-3.5 w-3.5" />
             {fromEvent ? "Back to event" : "Dashboard"}
           </button>
-          <p className="font-mono text-[11px] uppercase tracking-[.18em] text-slate-500">
-            {when.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} ·{" "}
-            {when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
-          </p>
+          <div className="flex items-center gap-3">
+            <p className="hidden font-mono text-[11px] uppercase tracking-[.18em] text-slate-500 sm:block">
+              {when.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" })} ·{" "}
+              {when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
+            </p>
+            <DownloadButtons exporting={exporting} onDownload={handleDownload} />
+          </div>
         </motion.header>
+        {exportError && (
+          <p role="alert" className="-mt-2 text-right text-xs font-semibold text-accent">{exportError}</p>
+        )}
 
         {/* hero */}
         <Card className="!p-0">
@@ -933,6 +1016,30 @@ export function WorkoutReport(props: WorkoutReportProps) {
           </button>
         </motion.div>
       </motion.main>
+
+      {/* Off-screen light-theme layout that gets captured for PNG / PDF. */}
+      <div aria-hidden style={{ position: "fixed", left: -10000, top: 0, pointerEvents: "none" }}>
+        <WorkoutReportExport ref={exportRef} data={exportData} />
+      </div>
+    </div>
+  );
+}
+
+function DownloadButtons({
+  exporting, onDownload,
+}: { exporting: ReportFormat | null; onDownload: (f: ReportFormat) => void }) {
+  const base =
+    "inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[.04] px-3.5 py-2 text-[11px] font-bold uppercase tracking-[.14em] text-slate-300 transition hover:bg-white/10 disabled:cursor-wait disabled:opacity-60";
+  return (
+    <div className="flex items-center gap-2">
+      <button type="button" data-testid="button-download-image" disabled={exporting !== null} onClick={() => onDownload("png")} className={base}>
+        {exporting === "png" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+        Image
+      </button>
+      <button type="button" data-testid="button-download-pdf" disabled={exporting !== null} onClick={() => onDownload("pdf")} className={base}>
+        {exporting === "pdf" ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
+        PDF
+      </button>
     </div>
   );
 }
