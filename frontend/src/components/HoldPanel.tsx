@@ -9,13 +9,17 @@ import { getPrimaryAngle } from "@/utils/angleTelemetry";
 interface HoldPanelProps {
   data: HoldData;
   exerciseName: string;
+  /** Dense two-column layout used by the live session page so everything fits on one screen. */
+  compact?: boolean;
 }
 
 function DataCell({
   label,
   value,
   highlight = false,
+  compact = false,
 }: {
+  compact?: boolean;
   label: string;
   value: React.ReactNode;
   highlight?: boolean;
@@ -23,13 +27,14 @@ function DataCell({
   const safeValue =
     typeof value === "number" && !Number.isFinite(value) ? "—" : value;
   return (
-    <div className="bg-[#0d1117] border border-[#1e2530] rounded-lg p-3 flex flex-col gap-1.5">
+    <div className={cn("bg-[#0d1117] border border-[#1e2530] rounded-lg flex flex-col", compact ? "min-w-0 px-3 py-2 gap-1 [@media(max-height:760px)]:py-1.5 [@media(max-height:760px)]:gap-0.5 [@media(max-height:700px)]:!py-1" : "p-3 gap-1.5")}>
       <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
         {label}
       </span>
       <span
         className={cn(
           "text-sm font-bold font-mono leading-none",
+          compact && "truncate",
           highlight ? "text-primary" : "text-[#e2e8f0]",
         )}
       >
@@ -46,16 +51,15 @@ function holdStateBadge(state: string) {
   return "bg-[#1e2530] text-[#94a3b8] border-[#1e2530]";
 }
 
-export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
+export function HoldPanel({ data, exerciseName, compact = false }: HoldPanelProps) {
   const holdSeconds = Number.isFinite(data.hold_seconds) ? data.hold_seconds : 0;
   const target = Number.isFinite(data.target_seconds) && data.target_seconds! > 0 ? data.target_seconds! : 1;
   const progress = Math.min((holdSeconds / target) * 100, 100);
   const isHolding = data.hold_state === "holding";
   const angleTelemetry = getPrimaryAngle(data);
 
-  return (
-    <div className="flex flex-col gap-3">
-      {/* Header */}
+  const header = (
+    <>
       <div className="flex items-center justify-between">
         <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
           {exerciseName}
@@ -69,11 +73,14 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           {data.hold_state.replace(/_/g, " ")}
         </span>
       </div>
-
-      {/* Big Timer */}
+    </>
+  );
+  const timer = (
+    <>
       <div
         className={cn(
           "border rounded-xl p-4 relative overflow-hidden transition-colors duration-500",
+          compact && "flex flex-col justify-center [@media(max-height:760px)]:p-3",
           isHolding
             ? "bg-primary/[.05] border-primary/20"
             : "bg-[#0d1117] border-[#1e2530]",
@@ -90,7 +97,7 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           <motion.span
             animate={{ scale: isHolding ? [1, 1.01, 1] : 1 }}
             transition={{ repeat: isHolding ? Infinity : 0, duration: 1 }}
-            className="text-7xl font-black font-mono text-white leading-none tabular-nums"
+            className={cn("font-black font-mono text-white leading-none tabular-nums", compact ? "text-6xl [@media(max-height:760px)]:text-5xl [@media(max-height:700px)]:text-4xl" : "text-7xl")}
           >
             {formatTime(holdSeconds)}
           </motion.span>
@@ -135,35 +142,43 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           />
         )}
       </div>
-
-      {/* Data Grid */}
-      <div className="grid grid-cols-2 gap-2">
+    </>
+  );
+  const dataGrid = (
+    <>
+      <div className={cn("grid gap-2", compact ? "grid-cols-3 xl:grid-cols-4" : "grid-cols-2")}>
         <DataCell
+          compact={compact}
           label="Best Streak"
           value={formatTime(data.best_streak_seconds)}
           highlight
         />
-        <DataCell label="Breaks" value={data.break_count} />
+        <DataCell compact={compact} label="Breaks" value={data.break_count} />
         <DataCell
+          compact={compact}
           label="Hold quality"
           value={data.hold_quality ? data.hold_quality.replace(/_/g, " ").toUpperCase() : "—"}
           highlight={data.hold_quality === "good"}
         />
         <DataCell
+          compact={compact}
           label="Posture"
           value={data.posture_ok ? "OK" : data.posture_issues.length ? data.posture_issues.join(", ") : "—"}
           highlight={data.posture_ok}
         />
-        <DataCell label="Good Seconds" value={formatTime(data.good_seconds)} />
+        <DataCell compact={compact} label="Good Seconds" value={formatTime(data.good_seconds)} />
         <DataCell
+          compact={compact}
           label="Flawed Seconds"
           value={formatTime(data.flawed_seconds)}
         />
         <DataCell
+          compact={compact}
           label="Current Streak"
           value={formatTime(data.current_streak_seconds)}
         />
         <DataCell
+          compact={compact}
           label="Avg Form Score"
           value={
             data.avg_form_score !== null
@@ -172,39 +187,45 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           }
         />
         <DataCell
+          compact={compact}
           label="Calibrated"
           value={data.calibrated ? "YES" : "NO"}
           highlight={data.calibrated}
         />
-        <DataCell label="Elapsed" value={Number.isFinite(data.elapsed_time) ? `${Math.round(data.elapsed_time)}s` : "—"} />
-        {data.active_side && <DataCell label="Active side" value={data.active_side.toUpperCase()} />}
+        <DataCell compact={compact} label="Elapsed" value={Number.isFinite(data.elapsed_time) ? `${Math.round(data.elapsed_time)}s` : "—"} />
+        {data.active_side && <DataCell compact={compact} label="Active side" value={data.active_side.toUpperCase()} />}
         {data.alignment_angle !== undefined &&
           data.alignment_angle !== null && (
             <DataCell
+          compact={compact}
               label="Alignment Angle"
               value={`${Math.round(data.alignment_angle)}°`}
             />
           )}
         {data.knee_angle !== undefined && data.knee_angle !== null && (
           <DataCell
+          compact={compact}
             label="Knee Angle"
             value={`${Math.round(data.knee_angle)}°`}
           />
         )}
       </div>
-
-      {/* Posture Messages */}
+    </>
+  );
+  const posture = (
+    <>
       {data.posture_messages && data.posture_messages.length > 0 && (
         <div className="flex flex-col gap-1.5">
-          <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
+          <span className="[@media(max-height:700px)]:sr-only text-[10px] font-bold tracking-widest uppercase text-[#4a5568]">
             Posture Checks
           </span>
-          <div className="flex flex-col gap-1">
+          <div className={cn("flex gap-1", compact ? "flex-wrap" : "flex-col")}>
             {data.posture_messages.map((msg, i) => (
               <div
                 key={i}
                 className={cn(
-                  "rounded-lg px-3 py-2 text-xs border",
+                  "rounded-lg px-3 text-xs border",
+                  compact ? "py-1" : "py-2",
                   data.posture_ok
                     ? "bg-primary/10 border-primary/20 text-primary"
                     : "bg-amber-500/10 border-amber-500/20 text-amber-300",
@@ -216,15 +237,19 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
           </div>
         </div>
       )}
-
-      {/* Framing feedback */}
+    </>
+  );
+  const framing = (
+    <>
       {data.framing_message && (
         <div className="bg-blue-500/10 border border-blue-500/20 rounded-lg px-3 py-2 text-xs text-blue-300">
           {data.framing_message}
         </div>
       )}
-
-      {/* Coach Feedback */}
+    </>
+  );
+  const feedback = (
+    <>
       <div className="bg-[#0d1117] border border-[#1e2530] rounded-xl p-3">
         <span className="text-[10px] font-bold tracking-widest uppercase text-[#4a5568] block mb-2">
           Coach Feedback
@@ -241,6 +266,34 @@ export function HoldPanel({ data, exerciseName }: HoldPanelProps) {
                   : "Hold the position to begin tracking."}
         </p>
       </div>
+    </>
+  );
+
+  if (compact) {
+    return (
+      <div className="flex flex-col gap-3 [@media(max-height:760px)]:gap-2">
+        <div className="grid grid-cols-2 gap-3 [@media(max-height:760px)]:gap-2">
+          {timer}
+          <div className="flex min-w-0 flex-col gap-2">
+            {header}
+            {posture}
+            {framing}
+            {feedback}
+          </div>
+        </div>
+        {dataGrid}
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {header}
+      {timer}
+      {dataGrid}
+      {posture}
+      {framing}
+      {feedback}
     </div>
   );
 }
