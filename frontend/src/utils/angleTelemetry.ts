@@ -29,6 +29,12 @@ function averagePair(
   return left ?? right;
 }
 
+export function getArmAngle(arm: unknown): number | null {
+  if (!arm || typeof arm !== "object") return null;
+  const record = arm as TelemetryRecord;
+  return firstNumber(record, ["smoothed_angle", "angle"]);
+}
+
 /**
  * The uploaded FastAPI detectors do not all use one angle key:
  * push-ups/squats use angle, holds use knee/alignment angles, and several
@@ -38,6 +44,23 @@ function averagePair(
 export function getPrimaryAngle(data: unknown): AngleTelemetry | null {
   if (!data || typeof data !== "object") return null;
   const telemetry = data as TelemetryRecord;
+
+  // Both-arm exercises (e.g. bicep curl) nest each arm's telemetry under
+  // left_arm / right_arm instead of exposing a top-level angle.
+  const leftArm = telemetry.left_arm;
+  const rightArm = telemetry.right_arm;
+  if (
+    (leftArm && typeof leftArm === "object") ||
+    (rightArm && typeof rightArm === "object")
+  ) {
+    const left = getArmAngle(leftArm);
+    const right = getArmAngle(rightArm);
+    if (left !== null && right !== null) {
+      return { value: (left + right) / 2, label: "Elbow angle (avg)" };
+    }
+    const only = left ?? right;
+    if (only !== null) return { value: only, label: "Elbow angle" };
+  }
 
   const directFields: Array<[string[], string]> = [
     [["smoothed_angle", "angle"], "Movement angle"],
