@@ -282,12 +282,69 @@ button,
   border: 1px solid hsl(211 22% 24% / .7);
   border-radius: 1rem;
   background: #171f29;
-  padding: 1rem;
+  padding: .85rem 1rem;
+}
+
+/* The trace stretches on desktop so every card fits without scrolling. */
+.analytics-plot {
+  height: 11rem;
 }
 
 @media (min-width: 1024px) {
   .analytics-content {
-    padding: 1.25rem;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .analytics-details {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    gap: .75rem;
+  }
+
+  .analytics-trace {
+    display: flex;
+    flex: 1 1 0;
+    min-height: 9.5rem;
+    flex-direction: column;
+  }
+
+  .analytics-plot {
+    flex: 1 1 0;
+    min-height: 0;
+    height: auto;
+  }
+}
+
+@media (min-width: 1024px) {
+  .analytics-content {
+    padding: .85rem 1.1rem 1rem;
+  }
+}
+
+/* Short laptop screens: trim spacing so the analytics still fit without scrolling. */
+@media (min-width: 1024px) and (max-height: 760px) {
+  .analytics-content {
+    padding: .6rem .9rem .75rem;
+  }
+
+  .analytics-details {
+    gap: .5rem;
+  }
+
+  .analytics-card {
+    padding: .6rem .85rem;
+  }
+
+  .analytics-trace {
+    min-height: 8.5rem;
+  }
+}
+
+@media (min-width: 1024px) and (max-height: 700px) {
+  .analytics-trace {
+    min-height: 7rem;
   }
 }
 
