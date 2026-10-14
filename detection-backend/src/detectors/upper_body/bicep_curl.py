@@ -513,6 +513,12 @@ class ArmCurlAnalyzer:
                 self.phase = "waiting_for_dumbbell"
             response["stage"] = self._stage_for_output()
             response["rep_phase"] = self.phase
+            # Telemetry only: publish the live elbow angle even while the
+            # dumbbell gate blocks counting. Does not touch rep-counting
+            # state (history/smoothing/phase), so counting is unchanged.
+            live_angle = _angle_deg(shoulder, elbow, wrist)
+            response["angle"] = live_angle
+            response["smoothed_angle"] = live_angle
             if not equipment_detector_ready:
                 response["feedback"] = (
                     "Dumbbell detector unavailable — Bicep Curl counting is disabled."
@@ -680,6 +686,9 @@ class ArmCurlAnalyzer:
             if angle <= TOP_ANGLE + 2 or raw <= TOP_ANGLE:
                 self.phase = "top"
             elif angle >= RETURN_ANGLE or return_raw_confirmed:
+                rep_completed = False
+                rep_class = None
+                rep_form_quality = None
                 self._current_rep_issues.update(issues)
                 rep_duration = (
                     t - self.rep_start_time if self.rep_start_time is not None else None
