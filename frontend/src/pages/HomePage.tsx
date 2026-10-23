@@ -1,3 +1,5 @@
+import { requiredEquipmentNames } from "@/config/equipment";
+import { EquipmentChips } from "@/components/EquipmentPanel";
 import React, { useState } from "react";
 import { Link } from "wouter";
 import { exercises, ExerciseCategory } from "@/config/exercises";
@@ -247,6 +249,11 @@ export function HomePage() {
                     {ex.category.replace("_", " ")}
                   </span>
                 </div>
+                {requiredEquipmentNames(ex.id).length > 0 && (
+                  <div data-testid={`equipment-${ex.id}`} className="mt-2 flex flex-wrap items-center gap-2 pr-8">
+                    <EquipmentChips names={requiredEquipmentNames(ex.id)} />
+                  </div>
+                )}
               </div>
             </Link>
           ))}
