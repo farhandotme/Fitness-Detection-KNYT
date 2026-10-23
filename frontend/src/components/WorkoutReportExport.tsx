@@ -39,6 +39,10 @@ export interface ExportData {
   muscles: MuscleBar[];
   issues: IssueRecord[];
   prevAccuracy: number | null;
+  /** One line per piece of equipment used, e.g. "Dumbbells · 2 × 8 kg". */
+  equipment: string[];
+  loadLabel: string | null;
+  volumeLifted: string | null;
   holdBest: string | null;
   fastest: string | null;
   slowest: string | null;
@@ -385,6 +389,16 @@ export const WorkoutReportExport = forwardRef<HTMLDivElement, { data: ExportData
               </div>
             )}
             <p style={{ margin: "10px 0 0", maxWidth: 420, fontSize: 15, lineHeight: 1.5, color: C.sub }}>{d.verdictDetail}</p>
+            {d.equipment.length > 0 && (
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginTop: 14, maxWidth: 440 }}>
+                {d.equipment.map((line) => (
+                  <span key={line} style={{ display: "inline-flex", alignItems: "center", gap: 7, background: "#fff", border: `1px solid ${C.line}`, borderRadius: 99, padding: "6px 14px", fontSize: 13, fontWeight: 700, color: C.ink }}>
+                    <span style={{ color: C.blue, display: "inline-flex" }}>{Ico.dumbbell}</span>
+                    {line}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
           <Ring percent={d.accuracy} />
         </div>
@@ -467,6 +481,11 @@ export const WorkoutReportExport = forwardRef<HTMLDivElement, { data: ExportData
               <div style={{ gridColumn: "1 / span 2", background: "#eef3fa", borderRadius: 16, padding: "14px 16px" }}>
                 <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: ".14em", textTransform: "uppercase", color: C.sub }}>Training volume</div>
                 <div style={{ fontFamily: DISPLAY, fontSize: 21, fontWeight: 800, marginTop: 4 }}>{d.volumeLine}</div>
+                {d.volumeLifted && (
+                  <div style={{ fontSize: 13, color: C.sub, marginTop: 6 }}>
+                    Volume lifted: <b style={{ color: C.ink }}>{d.volumeLifted}</b>
+                  </div>
+                )}
               </div>
             </div>
             <p style={{ margin: "12px 0 0", fontSize: 11.5, lineHeight: 1.5, color: C.faint }}>
