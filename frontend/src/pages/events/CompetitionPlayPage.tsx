@@ -77,6 +77,7 @@ export function CompetitionPlayPage() {
     start,
     stop,
     sendFrame,
+    canSendFrame,
   } = useExerciseSocket(exercise ?? getExerciseById("pushup")!);
 
   // Persist the mute toggle and keep the shared coach's own enabled flag
@@ -97,10 +98,11 @@ export function CompetitionPlayPage() {
   const startSendingFrames = useCallback(() => {
     if (frameIntervalRef.current) return;
     frameIntervalRef.current = window.setInterval(() => {
+      if (!canSendFrame()) return;
       const frame = captureFrame();
       if (frame) sendFrame(frame);
-    }, 120);
-  }, [captureFrame, sendFrame]);
+    }, 20);
+  }, [captureFrame, sendFrame, canSendFrame]);
 
   const stopSendingFrames = useCallback(() => {
     if (frameIntervalRef.current) {
