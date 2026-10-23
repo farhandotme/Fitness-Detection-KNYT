@@ -122,7 +122,7 @@ export function SessionPage() {
     stopCamera,
     captureFrame,
   } = useCamera(defaultExercise.cameraMirror ?? true);
-  const { connected, socketError, data, lastRep, start, stop, sendFrame } =
+  const { connected, socketError, data, lastRep, start, stop, sendFrame, canSendFrame } =
     useExerciseSocket(defaultExercise);
 
   useEffect(() => {
@@ -174,12 +174,12 @@ export function SessionPage() {
   const startSendingFrames = useCallback(() => {
     if (frameIntervalRef.current) return;
     frameIntervalRef.current = window.setInterval(() => {
-      if (!isPausedRef.current && !isRestingRef.current) {
+      if (!isPausedRef.current && !isRestingRef.current && canSendFrame()) {
         const frame = captureFrame();
         if (frame) sendFrame(frame);
       }
-    }, 120); // ~8fps, comfortable for mediapipe
-  }, [captureFrame, sendFrame]);
+    }, 20); // cheap poll: a frame goes out the moment the server has a free slot
+  }, [captureFrame, sendFrame, canSendFrame]);
 
   const stopSendingFrames = useCallback(() => {
     if (frameIntervalRef.current) {
