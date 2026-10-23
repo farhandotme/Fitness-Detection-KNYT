@@ -1,3 +1,4 @@
+import type { SessionLoad } from "@/config/equipment";
 import { X, Activity, TrendingUp } from "lucide-react";
 import { formatTime } from "@/utils/formatTime";
 import type { ExerciseMode } from "@/config/exercises";
@@ -29,6 +30,8 @@ export interface SessionSummary {
   flawed: number | null;
   total: number | null;
   elapsed: number | null;
+  /** Equipment weight used in this session (kg per implement), when the exercise has any. */
+  loads?: SessionLoad[];
 }
 
 function finite(value: unknown): number | null {
