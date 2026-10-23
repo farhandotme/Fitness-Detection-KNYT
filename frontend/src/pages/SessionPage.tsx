@@ -1,6 +1,16 @@
-import React, { useEffect, useState, useRef, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { useRoute, useLocation, useSearch, Link } from "wouter";
 import { getExerciseById } from "@/config/exercises";
+import {
+  buildSessionLoads,
+  describeLoad,
+  equipmentSummary,
+  loadQuery,
+  primaryLoad,
+  readWeightUnit,
+  resolveLoadout,
+  type WeightUnit,
+} from "@/config/equipment";
 import { useCamera } from "@/hooks/useCamera";
 import { useExerciseSocket } from "@/hooks/useExerciseSocket";
 import { usePracticeVoice, speakReadinessVerdict } from "@/hooks/usePracticeVoice";
@@ -63,6 +73,16 @@ export function SessionPage() {
   const target = readSessionNumber(targetStr, exercise?.defaultTarget || 10);
   const targetSets = readSessionNumber(setsStr, exercise?.defaultSets || 3);
   const restSeconds = readSessionNumber(restStr, exercise?.defaultRestSeconds || 45, true);
+
+  // Equipment weight chosen on the setup screen (URL) - falls back to the last
+  // weight used for this exercise, then to a sensible default, so refreshes and
+  // older links keep working.
+  const loadParam = searchParams.get("load");
+  const [weightUnit] = useState<WeightUnit>(() => readWeightUnit());
+  const loadout = useMemo(() => resolveLoadout(defaultExercise.id, loadParam), [defaultExercise.id, loadParam]);
+  const sessionLoads = useMemo(() => buildSessionLoads(defaultExercise.id, loadout), [defaultExercise.id, loadout]);
+  const equipmentLines = useMemo(() => equipmentSummary(defaultExercise.id, loadout, weightUnit), [defaultExercise.id, loadout, weightUnit]);
+  const headerLoad = primaryLoad(sessionLoads);
 
   const [currentSet, setCurrentSet] = useState(1);
   const [isResting, setIsResting] = useState(false);
@@ -239,6 +259,7 @@ export function SessionPage() {
         flawed: typeof flawed === "number" && Number.isFinite(flawed) ? flawed : null,
         total: typeof total === "number" && Number.isFinite(total) ? total : null,
         elapsed: typeof elapsed === "number" && Number.isFinite(elapsed) ? elapsed : null,
+        ...(sessionLoads.length ? { loads: sessionLoads } : {}),
       };
       setFinalStats({ good: summary.good, flawed: summary.flawed });
       setReport({
@@ -350,7 +371,7 @@ export function SessionPage() {
   const practiceAgain = () => {
     voiceCoach.cancelAll();
     setLocation(
-      `/exercise/${defaultExercise.id}/session?target=${target}&sets=${targetSets}&rest=${restSeconds}${fromEvent ? `&fromEvent=${fromEvent}` : ""}`,
+      `/exercise/${defaultExercise.id}/session?target=${target}&sets=${targetSets}&rest=${restSeconds}${loadQuery(defaultExercise.id, loadout)}${fromEvent ? `&fromEvent=${fromEvent}` : ""}`,
     );
     // Full reload of session state - simplest correct way to restart every
     // ref/effect below rather than trying to hand-reset a dozen pieces of
@@ -401,6 +422,8 @@ export function SessionPage() {
         sessionSeconds={report?.sessionSeconds ?? 0}
         previous={previousSummary}
         history={historySummaries}
+        loads={sessionLoads}
+        weightUnit={weightUnit}
         fromEvent={fromEvent}
         onPracticeAgain={practiceAgain}
         onEnterArena={fromEvent ? () => setLocation(`/events/${fromEvent}/rooms`) : undefined}
@@ -481,6 +504,12 @@ export function SessionPage() {
             <span className={cn("h-1.5 w-1.5 rounded-full", connected ? "bg-primary" : socketError ? "bg-red-400" : "bg-slate-600")}/>
             <span data-testid="status-session-connection">{isResting ? "Rest period" : isPaused ? "Paused" : sessionStarted && countdown !== 0 ? "Starting soon" : connected ? "Coach connected" : socketError ? "Connection issue" : sessionStarted ? "Connecting" : "Coach standing by"}</span>
             <span className="text-white/15">/</span><span data-testid="status-pose-tracking">{data?.pose_detected ? "Tracking" : data ? "Pose not detected" : "Awaiting pose"}</span>
+            {headerLoad && headerLoad.kg > 0 && (
+              <>
+                <span className="text-white/15">/</span>
+                <span data-testid="status-session-load" className="text-primary">{describeLoad(headerLoad, weightUnit)}</span>
+              </>
+            )}
             <span className="ml-1 text-white/15 sm:hidden">·</span>
             <span data-testid="status-session-progress-mobile" className="sm:hidden">
               Set {Math.min(currentSet, targetSets)}/{targetSets} · {exercise.mode === "reps"
@@ -612,6 +641,11 @@ export function SessionPage() {
                   <p className="relative z-10 text-sm text-slate-300 mt-3">
                     Camera begins after the countdown
                   </p>
+                  {equipmentLines.length > 0 && (
+                    <p className="relative z-10 mt-2 max-w-sm px-4 text-center text-xs font-semibold text-primary/90">
+                      Have ready: {equipmentLines.join(" · ")}
+                    </p>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -797,6 +831,15 @@ export function SessionPage() {
                 <p className="text-sm text-muted-foreground mt-2 max-w-xs">
                   Your camera and live form coach stay off until you start.
                 </p>
+                {equipmentLines.length > 0 && (
+                  <ul data-testid="list-session-equipment" className="mt-4 flex max-w-xs flex-wrap justify-center gap-2">
+                    {equipmentLines.map((line) => (
+                      <li key={line} className="rounded-full border border-primary/25 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                        {line}
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <button
                   onClick={beginSession}
                   data-testid="button-begin-countdown"
