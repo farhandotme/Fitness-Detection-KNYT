@@ -89,7 +89,11 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
   } | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
-  const frameInFlightRef = useRef(false);
+  // Number of frames sent that the server has not answered yet. Allowing two
+  // keeps the server busy while the previous reply is still travelling back,
+  // which roughly doubles the pose update rate on real networks, yet never
+  // lets a backlog (and therefore lag) build up.
+  const framesInFlightRef = useRef(0);
   const frameSentAtRef = useRef(0);
   const dataExpiryRef = useRef<number | null>(null);
 
@@ -141,8 +145,10 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
         };
 
         ws.onmessage = async (event) => {
-          frameInFlightRef.current = false;
+          framesInFlightRef.current = Math.max(0, framesInFlightRef.current - 1);
           try {
+            // Text frames (the normal case) are parsed synchronously so the
+            // pose is applied on the same tick it arrives.
             const payload =
               typeof event.data === "string"
                 ? event.data
@@ -180,7 +186,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
         ws.onclose = () => {
           console.log("WebSocket closed.");
           setConnected(false);
-          frameInFlightRef.current = false;
+          framesInFlightRef.current = 0;
           if (dataExpiryRef.current !== null) {
             window.clearTimeout(dataExpiryRef.current);
             dataExpiryRef.current = null;
@@ -200,7 +206,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
       socketRef.current = null;
     }
     setConnected(false);
-    frameInFlightRef.current = false;
+    framesInFlightRef.current = 0;
     if (dataExpiryRef.current !== null) {
       window.clearTimeout(dataExpiryRef.current);
       dataExpiryRef.current = null;
@@ -208,25 +214,39 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
     setData(null);
   }, []);
 
-  const sendFrame = useCallback((base64: string) => {
+  const MAX_FRAMES_IN_FLIGHT = 2;
+
+  // True when a new frame may be captured and sent right now. Callers check
+  // this BEFORE capturing, so no JPEG is encoded just to be thrown away.
+  const canSendFrame = useCallback(() => {
     const socket = socketRef.current;
-    if (socket && socket.readyState === WebSocket.OPEN) {
-      // Never queue a second image behind an image still being processed.
-      // Dropping a stale frame keeps the landmark response current instead
-      // of creating a progressively delayed pose stream.
-      // Watchdog: if a reply never arrives, don't stay blocked forever.
-      if (
-        frameInFlightRef.current &&
-        Date.now() - frameSentAtRef.current > 5000
-      ) {
-        frameInFlightRef.current = false;
-      }
-      if (socket.bufferedAmount > 0 || frameInFlightRef.current) return;
-      frameInFlightRef.current = true;
-      frameSentAtRef.current = Date.now();
-      socket.send(base64);
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    // Watchdog: if replies stop arriving, don't stay blocked forever.
+    if (
+      framesInFlightRef.current > 0 &&
+      performance.now() - frameSentAtRef.current > 3000
+    ) {
+      framesInFlightRef.current = 0;
     }
+    return (
+      framesInFlightRef.current < MAX_FRAMES_IN_FLIGHT &&
+      socket.bufferedAmount === 0
+    );
   }, []);
+
+  const sendFrame = useCallback(
+    (base64: string) => {
+      const socket = socketRef.current;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      // Drop (never queue) a frame when the server is already busy; a stale
+      // frame would only make the landmarks lag behind the body.
+      if (!canSendFrame()) return;
+      framesInFlightRef.current += 1;
+      frameSentAtRef.current = performance.now();
+      socket.send(base64);
+    },
+    [canSendFrame],
+  );
 
   // Cleanup on unmount
   useEffect(() => {
@@ -243,5 +263,6 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
     start,
     stop,
     sendFrame,
+    canSendFrame,
   };
 }
