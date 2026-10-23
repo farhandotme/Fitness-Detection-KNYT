@@ -1,6 +1,19 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRoute, useLocation, useSearch } from "wouter";
 import { getExerciseById } from "@/config/exercises";
+import {
+  getEquipmentRequirements,
+  loadQuery,
+  readWeightUnit,
+  requiredEquipmentNames,
+  resolveLoadout,
+  saveLoadout,
+  saveWeightUnit,
+  validateLoadout,
+  type EquipmentId,
+  type WeightUnit,
+} from "@/config/equipment";
+import { EquipmentChips, EquipmentPanel } from "@/components/EquipmentPanel";
 import {
   ArrowLeft,
   Target,
@@ -31,6 +44,20 @@ export function ExercisePage() {
   const [sets, setSets] = useState(exercise?.defaultSets || 3);
   const [rest, setRest] = useState(exercise?.defaultRestSeconds || 45);
 
+  // Equipment: what this exercise needs, and the weight the user will use.
+  // `null` means "field is empty / not a number yet" and blocks the start button.
+  const requirements = exercise ? getEquipmentRequirements(exercise.id) : [];
+  const [unit, setUnit] = useState<WeightUnit>(() => readWeightUnit());
+  const [loadout, setLoadout] = useState<Partial<Record<EquipmentId, number | null>>>(() =>
+    exercise ? resolveLoadout(exercise.id, null) : {},
+  );
+  useEffect(() => {
+    // Opening a different exercise reuses this component, so reload its remembered weights.
+    setLoadout(exercise ? resolveLoadout(exercise.id, null) : {});
+  }, [exercise?.id]);
+  const equipmentErrors = exercise ? validateLoadout(exercise.id, loadout, unit) : {};
+  const hasEquipmentErrors = Object.keys(equipmentErrors).length > 0;
+
   if (!match || !exercise) {
     return (
       <div className="p-8 text-center text-destructive">
@@ -40,11 +67,24 @@ export function ExercisePage() {
   }
 
   const handleStart = () => {
+    if (hasEquipmentErrors) {
+      document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+      return;
+    }
+    const chosen = Object.fromEntries(
+      Object.entries(loadout).filter((entry): entry is [string, number] => typeof entry[1] === "number"),
+    );
+    saveLoadout(exercise.id, chosen);
     // Navigate to session passing params in URL state or query
     // Simple way with Wouter: use URL search params
     setLocation(
-      `/exercise/${exercise.id}/session?target=${target}&sets=${sets}&rest=${rest}${fromEvent ? `&fromEvent=${fromEvent}` : ""}`,
+      `/exercise/${exercise.id}/session?target=${target}&sets=${sets}&rest=${rest}${loadQuery(exercise.id, chosen)}${fromEvent ? `&fromEvent=${fromEvent}` : ""}`,
     );
+  };
+
+  const changeUnit = (next: WeightUnit) => {
+    setUnit(next);
+    saveWeightUnit(next);
   };
 
   const clampNumber = (value: string, min: number, max: number) => {
@@ -184,6 +224,7 @@ export function ExercisePage() {
               <span className="px-4 py-1.5 text-xs font-black uppercase tracking-widest rounded-lg bg-primary/20 text-primary">
                 {exercise.mode} MODE
               </span>
+              <EquipmentChips names={requiredEquipmentNames(exercise.id)} className="rounded-lg px-4 py-1.5 font-black tracking-widest" />
             </div>
           </div>
         </div>
@@ -198,6 +239,16 @@ export function ExercisePage() {
             <p className="text-foreground/80">{exercise.setupTip}</p>
           </div>
         </div>
+
+        {/* Equipment (only for exercises that use any) */}
+        <EquipmentPanel
+          requirements={requirements}
+          loadout={loadout}
+          unit={unit}
+          errors={equipmentErrors}
+          onUnitChange={changeUnit}
+          onWeightChange={(id, kg) => setLoadout((prev) => ({ ...prev, [id]: kg }))}
+        />
 
         {/* Configuration Form */}
         <div className="space-y-6 bg-card border border-card-border rounded-3xl p-6 md:p-8 shadow-sm">
@@ -247,10 +298,18 @@ export function ExercisePage() {
 
         {/* Action Bar */}
         <div className="mt-8 pb-12">
+          {hasEquipmentErrors && (
+            <p role="status" className="mb-3 text-center text-sm font-semibold text-destructive">
+              Set your equipment weight above to start.
+            </p>
+          )}
           <button
             data-testid="button-start-session"
             onClick={handleStart}
-            className="w-full bg-primary text-primary-foreground py-5 rounded-2xl font-black text-xl uppercase tracking-wider flex items-center justify-center gap-3 hover:brightness-110 active:scale-[0.98] transition-all shadow-xl shadow-primary/20"
+            aria-disabled={hasEquipmentErrors}
+            className={`w-full bg-primary text-primary-foreground py-5 rounded-2xl font-black text-xl uppercase tracking-wider flex items-center justify-center gap-3 transition-all shadow-xl shadow-primary/20 ${
+              hasEquipmentErrors ? "opacity-50 cursor-not-allowed" : "hover:brightness-110 active:scale-[0.98]"
+            }`}
           >
             <Play className="fill-current w-6 h-6" />
             {fromEvent ? "Start Practice" : "Start Session"}
