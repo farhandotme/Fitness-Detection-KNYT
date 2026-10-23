@@ -1,3 +1,4 @@
+import type { SessionLoad } from "@/config/equipment";
 import React from "react";
 import {
   CartesianGrid,
