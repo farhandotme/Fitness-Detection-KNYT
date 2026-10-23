@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from "react";
+import React, { memo, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Camera, AlertCircle, Loader2, ShieldCheck } from "lucide-react";
 import type { PoseLandmark } from "@/hooks/useExerciseSocket";
@@ -52,30 +52,84 @@ const POSE_CONNECTIONS: Array<[number, number]> = [
   [28, 32],
 ];
 
-function pointFor(
-  landmarks: PoseLandmark[] | undefined,
-  index: number,
-  content: { left: number; top: number; width: number; height: number },
-) {
-  const point = landmarks?.[index];
-  if (
-    !point ||
-    !Number.isFinite(point.x) ||
-    !Number.isFinite(point.y) ||
-    (point.visibility ?? 1) < 0.3
-  )
-    return null;
+// ---------------------------------------------------------------------------
+// Smooth landmark rendering
+//
+// Pose results arrive from the server at network/inference pace (roughly
+// 8-20 times a second) and are slightly noisy. Drawing them as-is makes the
+// skeleton jump and shake. Instead:
+//   1. every incoming landmark goes through a One-Euro filter (removes jitter
+//      when still, adds almost no lag when moving fast), and
+//   2. a requestAnimationFrame loop eases the drawn skeleton toward that
+//      filtered target every display frame (60fps+), so motion looks
+//      continuous even between server updates.
+// Drawing no longer touches React state or reallocates the canvas.
+// ---------------------------------------------------------------------------
+
+const MIN_VISIBILITY = 0.3;
+const OE_MIN_CUTOFF = 1.2; // Hz - smoothing strength while (nearly) still
+const OE_BETA = 8; // speed coefficient - higher = less lag on fast motion
+const OE_D_CUTOFF = 1.0;
+const EASE_TIME_CONSTANT_MS = 40; // render-side easing toward the target
+const SETTLE_EPSILON = 0.0004; // normalized units; stop the loop when closer
+
+class LowPass {
+  last: number | null = null;
+  filter(value: number, alpha: number) {
+    this.last = this.last === null ? value : alpha * value + (1 - alpha) * this.last;
+    return this.last;
+  }
+}
+
+class OneEuro {
+  private x = new LowPass();
+  private dx = new LowPass();
+  private lastValue: number | null = null;
+  private static alpha(cutoff: number, dt: number) {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / dt);
+  }
+  filter(value: number, dt: number) {
+    if (this.lastValue === null || dt <= 0) {
+      this.lastValue = value;
+      this.x.last = value;
+      return value;
+    }
+    const rawSpeed = (value - this.lastValue) / dt;
+    const speed = this.dx.filter(rawSpeed, OneEuro.alpha(OE_D_CUTOFF, dt));
+    const cutoff = OE_MIN_CUTOFF + OE_BETA * Math.abs(speed);
+    this.lastValue = value;
+    return this.x.filter(value, OneEuro.alpha(cutoff, dt));
+  }
+}
+
+interface TrackedPoint {
+  fx: OneEuro;
+  fy: OneEuro;
+  // filtered target
+  tx: number;
+  ty: number;
+  // currently drawn position
+  dx: number;
+  dy: number;
+  visible: boolean;
+  seen: boolean;
+}
+
+function newTracked(): TrackedPoint {
   return {
-    // The tracking frame is mirrored in useCamera before it is sent to the
-    // backend, and the preview is mirrored with CSS. These coordinates already
-    // match the displayed preview; mirroring them again makes the skeleton
-    // appear on the opposite side of the body.
-    x: content.left + Math.min(1, Math.max(0, point.x)) * content.width,
-    y: content.top + Math.min(1, Math.max(0, point.y)) * content.height,
+    fx: new OneEuro(),
+    fy: new OneEuro(),
+    tx: 0,
+    ty: 0,
+    dx: 0,
+    dy: 0,
+    visible: false,
+    seen: false,
   };
 }
 
-export function CameraPreview({
+function CameraPreviewImpl({
   videoRef,
   canvasRef,
   permission,
@@ -87,31 +141,134 @@ export function CameraPreview({
   angleAnnotation = null,
 }: CameraPreviewProps) {
   const landmarkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const pointsRef = useRef<TrackedPoint[]>([]);
+  const lastUpdateRef = useRef<number>(0);
+  const rafRef = useRef<number | null>(null);
+  const lastFrameRef = useRef<number>(0);
+  const sizeRef = useRef({ width: 0, height: 0 });
+  const activeRef = useRef(false);
+  const drawRef = useRef<(now: number) => void>(() => {});
 
+  const active =
+    landmarksVisible &&
+    permission === "granted" &&
+    poseDetected &&
+    landmarks.length > 0;
+  activeRef.current = active;
+
+  // Keep the canvas backing store in sync with its CSS size (only on resize,
+  // never per pose update).
   useEffect(() => {
     const canvas = landmarkCanvasRef.current;
     if (!canvas) return;
+    const resize = () => {
+      const bounds = canvas.getBoundingClientRect();
+      const width = Math.max(1, Math.round(bounds.width));
+      const height = Math.max(1, Math.round(bounds.height));
+      const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(width * pixelRatio);
+      canvas.height = Math.round(height * pixelRatio);
+      sizeRef.current = { width, height };
+      const ctx = canvas.getContext("2d");
+      ctx?.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+      if (activeRef.current) schedule();
+    };
+    resize();
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(resize) : null;
+    observer?.observe(canvas);
+    return () => observer?.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-    const context = canvas.getContext("2d", { alpha: true });
-    if (!context) return;
+  const schedule = () => {
+    if (rafRef.current === null) {
+      rafRef.current = requestAnimationFrame((t) => drawRef.current(t));
+    }
+  };
 
-    const bounds = canvas.getBoundingClientRect();
-    const width = Math.max(1, Math.round(bounds.width));
-    const height = Math.max(1, Math.round(bounds.height));
-    // A capped pixel ratio keeps the overlay cheap on high-density displays.
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, 1.5);
-    canvas.width = Math.round(width * pixelRatio);
-    canvas.height = Math.round(height * pixelRatio);
-    context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    context.clearRect(0, 0, width, height);
-
-    if (
-      !landmarksVisible ||
-      permission !== "granted" ||
-      !poseDetected ||
-      landmarks.length === 0
-    )
+  // Feed new server landmarks into the filters, then wake the render loop.
+  useEffect(() => {
+    if (!active) {
+      pointsRef.current = [];
+      lastUpdateRef.current = 0;
+      const canvas = landmarkCanvasRef.current;
+      const ctx = canvas?.getContext("2d");
+      if (canvas && ctx) {
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.restore();
+      }
       return;
+    }
+    const now = performance.now();
+    const dt = lastUpdateRef.current
+      ? Math.min(0.25, Math.max(0.001, (now - lastUpdateRef.current) / 1000))
+      : 0;
+    lastUpdateRef.current = now;
+    const tracked = pointsRef.current;
+    for (let i = 0; i < landmarks.length; i += 1) {
+      const lm = landmarks[i];
+      const t = (tracked[i] ??= newTracked());
+      const ok =
+        lm &&
+        Number.isFinite(lm.x) &&
+        Number.isFinite(lm.y) &&
+        (lm.visibility ?? 1) >= MIN_VISIBILITY;
+      if (!ok) {
+        t.visible = false;
+        t.seen = false; // re-snap when it comes back instead of sliding in
+        t.fx = new OneEuro();
+        t.fy = new OneEuro();
+        continue;
+      }
+      const x = Math.min(1, Math.max(0, lm.x));
+      const y = Math.min(1, Math.max(0, lm.y));
+      t.tx = t.fx.filter(x, dt);
+      t.ty = t.fy.filter(y, dt);
+      if (!t.seen) {
+        t.dx = t.tx;
+        t.dy = t.ty;
+        t.seen = true;
+      }
+      t.visible = true;
+    }
+    schedule();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [landmarks, active]);
+
+  drawRef.current = (now: number) => {
+    rafRef.current = null;
+    const canvas = landmarkCanvasRef.current;
+    const ctx = canvas?.getContext("2d", { alpha: true });
+    if (!canvas || !ctx || !activeRef.current) return;
+
+    const { width, height } = sizeRef.current;
+    if (!width || !height) return;
+
+    const dtMs = lastFrameRef.current
+      ? Math.min(100, now - lastFrameRef.current)
+      : 16;
+    lastFrameRef.current = now;
+    const k = 1 - Math.exp(-dtMs / EASE_TIME_CONSTANT_MS);
+
+    const tracked = pointsRef.current;
+    let moving = false;
+    for (let i = 0; i < tracked.length; i += 1) {
+      const t = tracked[i];
+      if (!t || !t.visible) continue;
+      const ex = t.tx - t.dx;
+      const ey = t.ty - t.dy;
+      if (Math.abs(ex) > SETTLE_EPSILON || Math.abs(ey) > SETTLE_EPSILON) {
+        t.dx += ex * k;
+        t.dy += ey * k;
+        moving = true;
+      } else {
+        t.dx = t.tx;
+        t.dy = t.ty;
+      }
+    }
 
     const video = videoRef.current;
     const videoAspect =
@@ -123,55 +280,76 @@ export function CameraPreview({
       containerAspect > videoAspect ? height * videoAspect : width;
     const contentHeight =
       containerAspect > videoAspect ? height : width / videoAspect;
-    const content = {
-      left: (width - contentWidth) / 2,
-      top: (height - contentHeight) / 2,
-      width: contentWidth,
-      height: contentHeight,
-    };
+    const left = (width - contentWidth) / 2;
+    const top = (height - contentHeight) / 2;
 
-    context.lineCap = "round";
-    context.lineJoin = "round";
+    // The tracking frame is mirrored in useCamera before it is sent to the
+    // backend, and the preview is mirrored with CSS, so coordinates already
+    // match the displayed preview.
+    const px = (t: TrackedPoint) => left + t.dx * contentWidth;
+    const py = (t: TrackedPoint) => top + t.dy * contentHeight;
 
-    for (const [fromIndex, toIndex] of POSE_CONNECTIONS) {
-      const from = pointFor(landmarks, fromIndex, content);
-      const to = pointFor(landmarks, toIndex, content);
-      if (!from || !to) continue;
-      // A dark under-stroke keeps the skeleton readable over bright or busy
-      // rooms without making the visible lime line thick.
-      context.lineWidth = 3.5;
-      context.strokeStyle = "rgba(7, 12, 12, 0.8)";
-      context.beginPath();
-      context.moveTo(from.x, from.y);
-      context.lineTo(to.x, to.y);
-      context.stroke();
-      context.lineWidth = 1.35;
-      context.strokeStyle = "rgba(214, 255, 52, 0.98)";
-      context.stroke();
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.restore();
+
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Build both strokes as single paths: 2 stroke() calls instead of ~64.
+    ctx.beginPath();
+    for (const [a, b] of POSE_CONNECTIONS) {
+      const from = tracked[a];
+      const to = tracked[b];
+      if (!from?.visible || !to?.visible) continue;
+      ctx.moveTo(px(from), py(from));
+      ctx.lineTo(px(to), py(to));
     }
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = "rgba(7, 12, 12, 0.8)";
+    ctx.stroke();
+    ctx.lineWidth = 1.35;
+    ctx.strokeStyle = "rgba(214, 255, 52, 0.98)";
+    ctx.stroke();
 
-    for (let index = 0; index < landmarks.length; index += 1) {
-      const point = pointFor(landmarks, index, content);
-      if (!point) continue;
-      context.fillStyle = "rgba(7, 12, 12, 0.9)";
-      context.beginPath();
-      context.arc(point.x, point.y, 4.4, 0, Math.PI * 2);
-      context.fill();
-      // No detector-side joint fault is present in the current socket contract;
-      // keep landmarks neutral rather than implying a red corrective cue.
-      context.fillStyle = "rgba(214, 255, 52, 1)";
-      context.beginPath();
-      context.arc(point.x, point.y, 2.7, 0, Math.PI * 2);
-      context.fill();
+    ctx.beginPath();
+    for (let i = 0; i < tracked.length; i += 1) {
+      const t = tracked[i];
+      if (!t?.visible) continue;
+      const x = px(t);
+      const y = py(t);
+      ctx.moveTo(x + 4.4, y);
+      ctx.arc(x, y, 4.4, 0, Math.PI * 2);
     }
-  }, [
-    canvasRef,
-    landmarks,
-    landmarksVisible,
-    permission,
-    poseDetected,
-    videoRef,
-  ]);
+    ctx.fillStyle = "rgba(7, 12, 12, 0.9)";
+    ctx.fill();
+    ctx.beginPath();
+    for (let i = 0; i < tracked.length; i += 1) {
+      const t = tracked[i];
+      if (!t?.visible) continue;
+      const x = px(t);
+      const y = py(t);
+      ctx.moveTo(x + 2.7, y);
+      ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+    }
+    ctx.fillStyle = "rgba(214, 255, 52, 1)";
+    ctx.fill();
+
+    if (moving) {
+      schedule();
+    } else {
+      lastFrameRef.current = 0;
+    }
+  };
+
+  useEffect(
+    () => () => {
+      if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    },
+    [],
+  );
 
   return (
     <div
@@ -275,3 +453,5 @@ export function CameraPreview({
     </div>
   );
 }
+
+export const CameraPreview = memo(CameraPreviewImpl);
