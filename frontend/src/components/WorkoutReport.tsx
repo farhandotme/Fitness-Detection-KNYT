@@ -29,6 +29,18 @@ import type { SessionSummary } from "@/components/SessionAnalytics";
 import type { ReadinessVerdict } from "@/utils/readinessVerdict";
 import { formatTime } from "@/utils/formatTime";
 import { cn } from "@/lib/utils";
+import {
+  EQUIPMENT,
+  describeLoad,
+  equipmentSummary,
+  formatWeight,
+  getWeightedRequirements,
+  primaryLoad,
+  totalLoadKg,
+  volumeLiftedKg,
+  type SessionLoad,
+  type WeightUnit,
+} from "@/config/equipment";
 import { WorkoutReportExport, type ExportData } from "@/components/WorkoutReportExport";
 import { exportReport, reportFileName, type ReportFormat } from "@/utils/exportReport";
 
@@ -565,6 +577,9 @@ export interface WorkoutReportProps {
   sessionSeconds: number;
   previous: SessionSummary | null;
   history: SessionSummary[];
+  /** Equipment weight used this session (kg per implement). Empty for bodyweight exercises. */
+  loads?: SessionLoad[];
+  weightUnit?: WeightUnit;
   fromEvent: string | null;
   onPracticeAgain: () => void;
   onEnterArena?: () => void;
@@ -576,6 +591,8 @@ export function WorkoutReport(props: WorkoutReportProps) {
     exercise, recording, verdict, targetSets, target, completedAt, sessionSeconds,
     previous, history, fromEvent, onPracticeAgain, onEnterArena, onFinish,
   } = props;
+  const loads = props.loads ?? [];
+  const weightUnit: WeightUnit = props.weightUnit ?? "kg";
   const isReps = recording.mode === "reps";
 
   const [weightKg, setWeightKg] = useState<number>(() => {
@@ -638,6 +655,18 @@ export function WorkoutReport(props: WorkoutReportProps) {
   const prevTotal = previous?.total ?? null;
   const prevElapsed = previous?.elapsed ?? null;
 
+  // Equipment: what was used, how heavy, and how much total weight was moved.
+  const mainLoad = primaryLoad(loads);
+  const loadLabel = mainLoad && mainLoad.kg > 0 ? describeLoad(mainLoad, weightUnit) : null;
+  const volumeKg = isReps ? volumeLiftedKg(stats.total, mainLoad) : null;
+  const prevLoad = primaryLoad(previous?.loads);
+  const loadoutFromLoads = Object.fromEntries(loads.map((l) => [l.equipment, l.kg]));
+  // No recorded weight for a weighted exercise (e.g. an old session) -> say nothing rather than guess.
+  const equipmentLines =
+    loads.length === 0 && getWeightedRequirements(exercise.id).length > 0
+      ? []
+      : equipmentSummary(exercise.id, loadoutFromLoads, weightUnit);
+
   const holdBest = !isReps ? Math.max(0, ...recording.sets.map((s) => s.bestStreak ?? 0)) : 0;
   const holdBreaks = !isReps ? recording.sets.reduce((a, s) => a + (s.breaks ?? 0), 0) : 0;
 
@@ -685,6 +714,9 @@ export function WorkoutReport(props: WorkoutReportProps) {
     muscles: muscles,
     issues: recording.issues,
     prevAccuracy: prevAcc,
+    equipment: equipmentLines,
+    loadLabel,
+    volumeLifted: volumeKg !== null ? formatWeight(volumeKg, weightUnit) : null,
     holdBest: !isReps ? fmtDuration(holdBest) : null,
     fastest: repDurations.length ? `${Math.min(...repDurations).toFixed(1)}s` : null,
     slowest: repDurations.length ? `${Math.max(...repDurations).toFixed(1)}s` : null,
@@ -774,6 +806,7 @@ export function WorkoutReport(props: WorkoutReportProps) {
                 <Chip icon={<Clock className="h-3.5 w-3.5" />} text={`${fmtDuration(sessionSeconds || recording.activeSeconds)} total`} />
                 <Chip icon={<Layers className="h-3.5 w-3.5" />} text={`${recording.sets.length}/${targetSets} sets`} />
                 <Chip icon={<Target className="h-3.5 w-3.5" />} text={`${stats.total}/${stats.targetTotal} ${unit}`} />
+                {loadLabel && <Chip icon={<Dumbbell className="h-3.5 w-3.5" />} text={loadLabel} />}
               </div>
             </div>
           </div>
@@ -883,6 +916,24 @@ export function WorkoutReport(props: WorkoutReportProps) {
                     {stats.total} {unit} · {recording.sets.length} set{recording.sets.length === 1 ? "" : "s"} · {fmtDuration(sessionSeconds || recording.activeSeconds)}
                   </p>
                 </div>
+                {equipmentLines.length > 0 && (
+                  <div data-testid="report-equipment" className="col-span-2 rounded-2xl border border-white/[.07] bg-white/[.03] p-4">
+                    <p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-500">Equipment used</p>
+                    <ul className="mt-2 flex flex-wrap gap-2">
+                      {equipmentLines.map((line) => (
+                        <li key={line} className="rounded-full border border-primary/25 bg-primary/10 px-3 py-1 text-xs font-semibold text-primary">
+                          {line}
+                        </li>
+                      ))}
+                    </ul>
+                    {volumeKg !== null && (
+                      <p className="mt-3 text-xs text-slate-400">
+                        Volume lifted: <span className="font-mono text-sm font-bold text-slate-100" data-testid="report-volume-lifted">{formatWeight(volumeKg, weightUnit)}</span>
+                        <span className="ml-1 text-slate-500">({stats.total} reps × {formatWeight(totalLoadKg(mainLoad!), weightUnit)})</span>
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
               <label className="flex flex-col gap-2 rounded-2xl border border-white/[.07] bg-white/[.03] p-4 sm:w-44">
                 <span className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[.16em] text-slate-500">
@@ -966,6 +1017,9 @@ export function WorkoutReport(props: WorkoutReportProps) {
             {previous ? (
               <div className="space-y-3">
                 <CompareRow label={isReps ? "Total reps" : "Seconds held"} now={stats.total} before={prevTotal} />
+                {mainLoad && (mainLoad.kg > 0 || (prevLoad?.kg ?? 0) > 0) && (
+                  <LoadCompareRow now={mainLoad} before={prevLoad} unit={weightUnit} />
+                )}
                 <CompareRow label="Form accuracy" now={stats.accuracy} before={prevAcc} unit="%" />
                 <CompareRow
                   label="Duration"
@@ -1067,6 +1121,38 @@ function CompareRow({
         </p>
       </div>
       {now !== null && before !== null && !neutral && <Delta now={now} before={before} unit={unit === "s" ? "s" : unit} />}
+    </div>
+  );
+}
+
+function LoadCompareRow({ now, before, unit }: { now: SessionLoad; before: SessionLoad | null; unit: WeightUnit }) {
+  const noun = EQUIPMENT[now.equipment].weight?.label ?? "Load";
+  const diffKg = before ? now.kg - before.kg : 0;
+  const diff = Math.round(diffKg * 100) / 100;
+  const shownDiff = unit === "kg" ? Math.abs(diff) : Math.round(Math.abs(diff) / 0.45359237 * 10) / 10;
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[.06] bg-white/[.03] px-3.5 py-3">
+      <div className="min-w-0">
+        <p className="text-[10px] font-bold uppercase tracking-[.16em] text-slate-500">{noun}</p>
+        <p className="mt-1 font-mono text-lg font-bold tabular-nums text-slate-100">
+          {now.kg > 0 ? formatWeight(now.kg, unit) : "No weight"}
+          <span className="ml-2 text-xs font-normal text-slate-600">
+            was {before ? (before.kg > 0 ? formatWeight(before.kg, unit) : "no weight") : "—"}
+          </span>
+        </p>
+      </div>
+      {before && diff !== 0 && (
+        <span
+          className={cn(
+            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold",
+            diff > 0 ? "bg-primary/15 text-primary" : "bg-white/5 text-slate-400",
+          )}
+        >
+          {diff > 0 ? <ArrowUp className="h-3 w-3" /> : <ArrowDown className="h-3 w-3" />}
+          {shownDiff}
+          {unit}
+        </span>
+      )}
     </div>
   );
 }
