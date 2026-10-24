@@ -146,6 +146,14 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
 
         ws.onmessage = async (event) => {
           framesInFlightRef.current = Math.max(0, framesInFlightRef.current - 1);
+          const sentAt = sentTimesRef.current.shift();
+          if (sentAt !== undefined) {
+            const rtt = performance.now() - sentAt;
+            minRttRef.current = Math.min(minRttRef.current, rtt);
+            avgRttRef.current = avgRttRef.current
+              ? avgRttRef.current * 0.8 + rtt * 0.2
+              : rtt;
+          }
           try {
             // Text frames (the normal case) are parsed synchronously so the
             // pose is applied on the same tick it arrives.
@@ -187,6 +195,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
           console.log("WebSocket closed.");
           setConnected(false);
           framesInFlightRef.current = 0;
+          sentTimesRef.current = [];
           if (dataExpiryRef.current !== null) {
             window.clearTimeout(dataExpiryRef.current);
             dataExpiryRef.current = null;
@@ -207,6 +216,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
     }
     setConnected(false);
     framesInFlightRef.current = 0;
+    sentTimesRef.current = [];
     if (dataExpiryRef.current !== null) {
       window.clearTimeout(dataExpiryRef.current);
       dataExpiryRef.current = null;
@@ -214,7 +224,14 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
     setData(null);
   }, []);
 
+  // Round-trip tracking. Two frames in flight helps when the network is the
+  // slow part, but when the SERVER is the bottleneck the second frame only
+  // sits in its queue and adds a whole frame of delay. So: if replies get
+  // much slower than the best we've seen, drop to one frame in flight.
   const MAX_FRAMES_IN_FLIGHT = 2;
+  const sentTimesRef = useRef<number[]>([]);
+  const minRttRef = useRef<number>(Infinity);
+  const avgRttRef = useRef<number>(0);
 
   // True when a new frame may be captured and sent right now. Callers check
   // this BEFORE capturing, so no JPEG is encoded just to be thrown away.
@@ -227,9 +244,13 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
       performance.now() - frameSentAtRef.current > 3000
     ) {
       framesInFlightRef.current = 0;
+      sentTimesRef.current = [];
     }
     return (
-      framesInFlightRef.current < MAX_FRAMES_IN_FLIGHT &&
+      framesInFlightRef.current <
+        (avgRttRef.current > minRttRef.current * 1.6 + 30
+          ? 1
+          : MAX_FRAMES_IN_FLIGHT) &&
       socket.bufferedAmount === 0
     );
   }, []);
@@ -243,6 +264,7 @@ export function useExerciseSocket(exercise: ExerciseConfig) {
       if (!canSendFrame()) return;
       framesInFlightRef.current += 1;
       frameSentAtRef.current = performance.now();
+      sentTimesRef.current.push(frameSentAtRef.current);
       socket.send(base64);
     },
     [canSendFrame],
