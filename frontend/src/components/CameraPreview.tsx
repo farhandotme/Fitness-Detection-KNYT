@@ -2,6 +2,7 @@ import React, { memo, useEffect, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { Camera, AlertCircle, Loader2, ShieldCheck } from "lucide-react";
 import type { PoseLandmark } from "@/hooks/useExerciseSocket";
+import { useLocalPose, type LocalLandmark } from "@/hooks/useLocalPose";
 
 interface CameraPreviewProps {
   videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -76,7 +77,8 @@ const SETTLE_EPSILON = 0.0004; // normalized units; stop the loop when closer
 class LowPass {
   last: number | null = null;
   filter(value: number, alpha: number) {
-    this.last = this.last === null ? value : alpha * value + (1 - alpha) * this.last;
+    this.last =
+      this.last === null ? value : alpha * value + (1 - alpha) * this.last;
     return this.last;
   }
 }
@@ -149,11 +151,18 @@ function CameraPreviewImpl({
   const activeRef = useRef(false);
   const drawRef = useRef<(now: number) => void>(() => {});
 
-  const active =
-    landmarksVisible &&
-    permission === "granted" &&
-    poseDetected &&
-    landmarks.length > 0;
+  const showOverlay = landmarksVisible && permission === "granted";
+
+  // On-device tracking drives the skeleton so it follows the body with no
+  // network delay. Server landmarks are the automatic fallback.
+  const localStatus = useLocalPose(videoRef, showOverlay, mirror, (lms) =>
+    ingestLocal(lms),
+  );
+  const localReady = localStatus === "ready";
+
+  const active = localReady
+    ? showOverlay
+    : showOverlay && poseDetected && landmarks.length > 0;
   activeRef.current = active;
 
   // Keep the canvas backing store in sync with its CSS size (only on resize,
@@ -187,29 +196,28 @@ function CameraPreviewImpl({
     }
   };
 
-  // Feed new server landmarks into the filters, then wake the render loop.
-  useEffect(() => {
-    if (!active) {
-      pointsRef.current = [];
-      lastUpdateRef.current = 0;
-      const canvas = landmarkCanvasRef.current;
-      const ctx = canvas?.getContext("2d");
-      if (canvas && ctx) {
-        ctx.save();
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.restore();
-      }
-      return;
+  const clearOverlay = () => {
+    pointsRef.current = [];
+    lastUpdateRef.current = 0;
+    const canvas = landmarkCanvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (canvas && ctx) {
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
     }
+  };
+
+  const ingest = (source: ReadonlyArray<LocalLandmark | PoseLandmark>) => {
     const now = performance.now();
     const dt = lastUpdateRef.current
       ? Math.min(0.25, Math.max(0.001, (now - lastUpdateRef.current) / 1000))
       : 0;
     lastUpdateRef.current = now;
     const tracked = pointsRef.current;
-    for (let i = 0; i < landmarks.length; i += 1) {
-      const lm = landmarks[i];
+    for (let i = 0; i < source.length; i += 1) {
+      const lm = source[i];
       const t = (tracked[i] ??= newTracked());
       const ok =
         lm &&
@@ -235,8 +243,31 @@ function CameraPreviewImpl({
       t.visible = true;
     }
     schedule();
+  };
+
+  // Called by the on-device tracker for every camera frame.
+  const ingestLocal = (lms: LocalLandmark[] | null) => {
+    if (!activeRef.current) return;
+    if (lms) ingest(lms);
+    else clearOverlay();
+  };
+
+  // Server landmarks: only used when on-device tracking isn't available.
+  useEffect(() => {
+    if (localReady) return;
+    if (!active) {
+      clearOverlay();
+      return;
+    }
+    ingest(landmarks);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [landmarks, active]);
+  }, [landmarks, active, localReady]);
+
+  // Overlay turned off (or camera stopped): wipe whatever was drawn.
+  useEffect(() => {
+    if (!showOverlay) clearOverlay();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showOverlay]);
 
   drawRef.current = (now: number) => {
     rafRef.current = null;
