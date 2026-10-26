@@ -151,6 +151,16 @@ def _dist(a, b) -> float:
     return math.hypot(a.x - b.x, a.y - b.y)
 
 
+def _angle_deg(a, b, c) -> float:
+    """Angle at vertex `b` between rays b->a and b->c, in degrees."""
+    ang = abs(
+        math.degrees(
+            math.atan2(c.y - b.y, c.x - b.x) - math.atan2(a.y - b.y, a.x - b.x)
+        )
+    )
+    return 360 - ang if ang > 180 else ang
+
+
 def _framing_feedback(points) -> Optional[str]:
     for p in points:
         if (
@@ -246,6 +256,8 @@ class CrossJacksAnalyzer:
             "framing_message": None,
             "leg_spread_ratio": None,
             "arm_spread_ratio": None,
+            "left_arm_reach_angle": None,
+            "right_arm_reach_angle": None,
             "legs_stage": self.legs.stage,
             "arms_stage": self.arms.stage,
             "rep_count": self.rep_count,
@@ -301,6 +313,11 @@ class CrossJacksAnalyzer:
         arm_spread_ratio = _dist(l_wrist, r_wrist) / shoulder_width
         response["leg_spread_ratio"] = round(leg_spread_ratio, 2)
         response["arm_spread_ratio"] = round(arm_spread_ratio, 2)
+
+        # Telemetry only (display) — angle at each shoulder between hip and
+        # wrist. Not used by any rep/threshold logic.
+        response["left_arm_reach_angle"] = _angle_deg(l_hip, l_shoulder, l_wrist)
+        response["right_arm_reach_angle"] = _angle_deg(r_hip, r_shoulder, r_wrist)
 
         prev_legs_crossed_time = self.legs.confirmed_crossed_time
         prev_arms_crossed_time = self.arms.confirmed_crossed_time
