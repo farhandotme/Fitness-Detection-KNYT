@@ -106,6 +106,16 @@ def _dist(a, b) -> float:
     return math.hypot(a.x - b.x, a.y - b.y)
 
 
+def _angle_deg(a, b, c) -> float:
+    """Angle at vertex `b` between rays b->a and b->c, in degrees."""
+    ang = abs(
+        math.degrees(
+            math.atan2(c.y - b.y, c.x - b.x) - math.atan2(a.y - b.y, a.x - b.x)
+        )
+    )
+    return 360 - ang if ang > 180 else ang
+
+
 def _visible(points) -> bool:
     for p in points:
         if p is None:
@@ -220,6 +230,8 @@ class JumpingJackAnalyzer:
             "leg_spread_ratio": None,
             "smoothed_arm_raise": None,
             "smoothed_leg_spread_ratio": None,
+            "left_arm_reach_angle": None,
+            "right_arm_reach_angle": None,
             "stage": self.stage,
             "rep_count": self.rep_count,
             "good_reps": self.good_reps,
@@ -303,6 +315,12 @@ class JumpingJackAnalyzer:
             / torso_length
         )
         leg_spread_ratio = _dist(l_ankle, r_ankle) / hip_width
+
+        # Telemetry only (display) — angle at each shoulder between hip and
+        # wrist: ~0 = arm down at side, ~180 = arm straight overhead. Not
+        # used by any rep/threshold logic.
+        left_arm_reach_angle = _angle_deg(l_hip, l_shoulder, l_wrist)
+        right_arm_reach_angle = _angle_deg(r_hip, r_shoulder, r_wrist)
 
         if self.smoothed_arm is None:
             self.smoothed_arm = arm_raise
@@ -439,6 +457,8 @@ class JumpingJackAnalyzer:
                 "leg_spread_ratio": leg_spread_ratio,
                 "smoothed_arm_raise": self.smoothed_arm,
                 "smoothed_leg_spread_ratio": self.smoothed_leg,
+                "left_arm_reach_angle": left_arm_reach_angle,
+                "right_arm_reach_angle": right_arm_reach_angle,
                 "stage": self.stage,
                 "rep_count": self.rep_count,
                 "good_reps": self.good_reps,
