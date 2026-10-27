@@ -59,7 +59,10 @@ export const EQUIPMENT: Record<EquipmentId, EquipmentDefinition> = {
       stepKg: 0.5,
       stepLb: 1,
       defaultKg: 8,
-      presets: { kg: [2, 4, 6, 8, 10, 12, 16, 20], lb: [5, 10, 15, 20, 25, 30, 40, 50] },
+      presets: {
+        kg: [2, 4, 6, 8, 10, 12, 16, 20],
+        lb: [5, 10, 15, 20, 25, 30, 40, 50],
+      },
     },
   },
   cable: {
@@ -73,15 +76,26 @@ export const EQUIPMENT: Record<EquipmentId, EquipmentDefinition> = {
       stepKg: 2.5,
       stepLb: 5,
       defaultKg: 15,
-      presets: { kg: [5, 10, 15, 20, 25, 30, 40, 50], lb: [10, 20, 30, 40, 50, 60, 80, 100] },
+      presets: {
+        kg: [5, 10, 15, 20, 25, 30, 40, 50],
+        lb: [10, 20, 30, 40, 50, 60, 80, 100],
+      },
     },
   },
   bench: { id: "bench", name: "Flat bench", noun: "bench" },
-  parallel_bars: { id: "parallel_bars", name: "Parallel bars", noun: "parallel bars" },
+  parallel_bars: {
+    id: "parallel_bars",
+    name: "Parallel bars",
+    noun: "parallel bars",
+  },
   battle_rope: { id: "battle_rope", name: "Battle rope", noun: "battle rope" },
   jump_rope: { id: "jump_rope", name: "Skipping rope", noun: "skipping rope" },
   wall: { id: "wall", name: "Wall", noun: "wall" },
-  wall_or_chair: { id: "wall_or_chair", name: "Wall or sturdy chair", noun: "wall or chair" },
+  wall_or_chair: {
+    id: "wall_or_chair",
+    name: "Wall or sturdy chair",
+    noun: "wall or chair",
+  },
   mat: { id: "mat", name: "Exercise mat", noun: "mat" },
 };
 
@@ -97,63 +111,172 @@ export interface EquipmentRequirement {
   cameraVerified?: boolean;
 }
 
-const DB2 = (usage: string, extra: Partial<EquipmentRequirement> = {}): EquipmentRequirement => ({
+const DB2 = (
+  usage: string,
+  extra: Partial<EquipmentRequirement> = {},
+): EquipmentRequirement => ({
   equipment: "dumbbell",
   count: 2,
   usage,
   ...extra,
 });
 
-const BENCH = (usage: string): EquipmentRequirement => ({ equipment: "bench", usage });
+const BENCH = (usage: string): EquipmentRequirement => ({
+  equipment: "bench",
+  usage,
+});
 
-const CABLE = (usage: string): EquipmentRequirement => ({ equipment: "cable", count: 1, usage });
+const CABLE = (usage: string): EquipmentRequirement => ({
+  equipment: "cable",
+  count: 1,
+  usage,
+});
 
 export const EXERCISE_EQUIPMENT: Record<string, EquipmentRequirement[]> = {
   // ── Dumbbell work ────────────────────────────────────────────────────────
   bicep_curl_both: [
-    DB2("Hold one dumbbell in each hand. Keep them visible to the camera — curls only count while a dumbbell is detected in your hand.", { cameraVerified: true }),
+    DB2(
+      "Hold one dumbbell in each hand. Keep them visible to the camera — curls only count while a dumbbell is detected in your hand.",
+      { cameraVerified: true },
+    ),
   ],
   shoulder_press: [DB2("Hold one dumbbell in each hand at shoulder height.")],
-  arnold_press: [DB2("Hold one dumbbell in each hand in front of your shoulders, palms facing you.")],
-  lateral_raise: [DB2("Light dumbbells, one in each hand. Choose “No weight” to practise the movement first.", { optional: true })],
-  front_raise: [DB2("Light dumbbells, one in each hand. Choose “No weight” to practise the movement first.", { optional: true })],
-  bent_over_row: [DB2("Hold one dumbbell in each hand. Choose “No weight” to practise the hinge first.", { optional: true })],
-  dumbbell_reverse_fly: [DB2("Hold one dumbbell in each hand while you hinge forward.")],
-  lying_chest_fly: [DB2("Hold one dumbbell in each hand above your chest."), BENCH("Lie on it with your feet planted on the floor.")],
-  lying_chest_press: [DB2("Hold one dumbbell in each hand at chest level."), BENCH("Lie on it with your feet planted on the floor.")],
+  arnold_press: [
+    DB2(
+      "Hold one dumbbell in each hand in front of your shoulders, palms facing you.",
+    ),
+  ],
+  lateral_raise: [
+    DB2(
+      "Light dumbbells, one in each hand. Choose “No weight” to practise the movement first.",
+      { optional: true },
+    ),
+  ],
+  front_raise: [
+    DB2(
+      "Light dumbbells, one in each hand. Choose “No weight” to practise the movement first.",
+      { optional: true },
+    ),
+  ],
+  bent_over_row: [
+    DB2(
+      "Hold one dumbbell in each hand. Choose “No weight” to practise the hinge first.",
+      { optional: true },
+    ),
+  ],
+  dumbbell_reverse_fly: [
+    DB2("Hold one dumbbell in each hand while you hinge forward."),
+  ],
+  lying_chest_fly: [
+    DB2("Hold one dumbbell in each hand above your chest."),
+    BENCH("Lie on it with your feet planted on the floor."),
+  ],
+  lying_chest_press: [
+    DB2("Hold one dumbbell in each hand at chest level."),
+    BENCH("Lie on it with your feet planted on the floor."),
+  ],
   dumbbell_pull_over: [
-    { equipment: "dumbbell", count: 1, usage: "Hold one dumbbell with both hands over your chest." },
+    {
+      equipment: "dumbbell",
+      count: 1,
+      usage: "Hold one dumbbell with both hands over your chest.",
+    },
     BENCH("Lie across it with your upper back supported and feet flat."),
   ],
-  overhead_triceps_extension: [{ equipment: "dumbbell", count: 1, usage: "Hold one dumbbell with both hands, gripping one end." }],
+  overhead_triceps_extension: [
+    {
+      equipment: "dumbbell",
+      count: 1,
+      usage: "Hold one dumbbell with both hands, gripping one end.",
+    },
+  ],
 
   // ── Cable machine ────────────────────────────────────────────────────────
-  seated_cable_shrug: [CABLE("Set the pulley low and attach a V-bar or straight bar. Pick the weight on the stack.")],
-  single_arm_cable_lateral_raise_crossbody: [CABLE("Set the pulley to its lowest position with a single handle. Pick the weight on the stack.")],
-  cable_upright_row: [CABLE("Attach a straight bar or rope to a low pulley. Pick the weight on the stack.")],
-  rope_tricep_pushdown: [CABLE("Attach a rope to a high pulley. Pick the weight on the stack.")],
+  seated_cable_shrug: [
+    CABLE(
+      "Set the pulley low and attach a V-bar or straight bar. Pick the weight on the stack.",
+    ),
+  ],
+  single_arm_cable_lateral_raise_crossbody: [
+    CABLE(
+      "Set the pulley to its lowest position with a single handle. Pick the weight on the stack.",
+    ),
+  ],
+  cable_upright_row: [
+    CABLE(
+      "Attach a straight bar or rope to a low pulley. Pick the weight on the stack.",
+    ),
+  ],
+  rope_tricep_pushdown: [
+    CABLE("Attach a rope to a high pulley. Pick the weight on the stack."),
+  ],
 
   // ── Bars, benches, ropes ─────────────────────────────────────────────────
-  tricep_dip: [{ equipment: "parallel_bars", usage: "Grip the bars shoulder-width apart with your arms straight." }],
-  bulgarian_split_squat: [BENCH("Stand in front of it and rest the top of your back foot on it.")],
-  battle_rope_cardio: [{ equipment: "battle_rope", usage: "Hold one rope end in each hand." }],
-  skipping: [{ equipment: "jump_rope", usage: "Use a rope that clears your head when it swings." }],
+  tricep_dip: [
+    {
+      equipment: "parallel_bars",
+      usage: "Grip the bars shoulder-width apart with your arms straight.",
+    },
+  ],
+  bulgarian_split_squat: [
+    BENCH("Stand in front of it and rest the top of your back foot on it."),
+  ],
+  battle_rope_cardio: [
+    { equipment: "battle_rope", usage: "Hold one rope end in each hand." },
+  ],
+  skipping: [
+    {
+      equipment: "jump_rope",
+      usage: "Use a rope that clears your head when it swings.",
+    },
+  ],
 
   // ── Supports ─────────────────────────────────────────────────────────────
-  wall_sit: [{ equipment: "wall", usage: "A clear stretch of wall to rest your back against." }],
-  front_leg_swing: [{ equipment: "wall", usage: "Hold the wall with one hand for balance." }],
-  side_leg_swing: [{ equipment: "wall", usage: "Hold the wall with one hand for balance." }],
-  standing_side_leg_raise: [{ equipment: "wall_or_chair", optional: true, usage: "Hold it for balance if you need to." }],
-  hamstring_curl: [{ equipment: "wall_or_chair", optional: true, usage: "Hold it for balance if you need to." }],
-  standing_hamstring_curl: [{ equipment: "wall_or_chair", optional: true, usage: "Hold it for balance if you need to." }],
-  childs_pose: [{ equipment: "mat", optional: true, usage: "Kneel on it for comfort." }],
+  wall_sit: [
+    {
+      equipment: "wall",
+      usage: "A clear stretch of wall to rest your back against.",
+    },
+  ],
+  front_leg_swing: [
+    { equipment: "wall", usage: "Hold the wall with one hand for balance." },
+  ],
+  side_leg_swing: [
+    { equipment: "wall", usage: "Hold the wall with one hand for balance." },
+  ],
+  standing_side_leg_raise: [
+    {
+      equipment: "wall_or_chair",
+      optional: true,
+      usage: "Hold it for balance if you need to.",
+    },
+  ],
+  hamstring_curl: [
+    {
+      equipment: "wall_or_chair",
+      optional: true,
+      usage: "Hold it for balance if you need to.",
+    },
+  ],
+  standing_hamstring_curl: [
+    {
+      equipment: "wall_or_chair",
+      optional: true,
+      usage: "Hold it for balance if you need to.",
+    },
+  ],
+  childs_pose: [
+    { equipment: "mat", optional: true, usage: "Kneel on it for comfort." },
+  ],
 };
 
 /* ────────────────────────────────────────────────────────────────────────── */
 /*  Lookups                                                                   */
 /* ────────────────────────────────────────────────────────────────────────── */
 
-export function getEquipmentRequirements(exerciseId: string): EquipmentRequirement[] {
+export function getEquipmentRequirements(
+  exerciseId: string,
+): EquipmentRequirement[] {
   return EXERCISE_EQUIPMENT[exerciseId] ?? [];
 }
 
@@ -161,7 +284,9 @@ export function isWeighted(req: EquipmentRequirement): boolean {
   return Boolean(EQUIPMENT[req.equipment].weight);
 }
 
-export function getWeightedRequirements(exerciseId: string): EquipmentRequirement[] {
+export function getWeightedRequirements(
+  exerciseId: string,
+): EquipmentRequirement[] {
   return getEquipmentRequirements(exerciseId).filter(isWeighted);
 }
 
@@ -217,12 +342,17 @@ export function totalLoadKg(load: SessionLoad): number {
 }
 
 /** Volume load = reps × total weight moved per rep. Hold exercises have none. */
-export function volumeLiftedKg(reps: number, load: SessionLoad | null): number | null {
+export function volumeLiftedKg(
+  reps: number,
+  load: SessionLoad | null,
+): number | null {
   if (!load || load.kg <= 0 || !Number.isFinite(reps) || reps <= 0) return null;
   return Math.round(reps * totalLoadKg(load));
 }
 
-export function primaryLoad(loads: SessionLoad[] | null | undefined): SessionLoad | null {
+export function primaryLoad(
+  loads: SessionLoad[] | null | undefined,
+): SessionLoad | null {
   return loads?.find((l) => EQUIPMENT[l.equipment]?.weight) ?? null;
 }
 
@@ -234,16 +364,27 @@ export function primaryLoad(loads: SessionLoad[] | null | undefined): SessionLoa
 export type Loadout = Partial<Record<EquipmentId, number>>;
 
 export function weightRangeInUnit(spec: WeightSpec, unit: WeightUnit) {
-  if (unit === "kg") return { min: spec.minKg, max: spec.maxKg, step: spec.stepKg };
-  return { min: Math.max(1, Math.ceil(spec.minKg / KG_PER_LB)), max: Math.floor(spec.maxKg / KG_PER_LB), step: spec.stepLb };
+  if (unit === "kg")
+    return { min: spec.minKg, max: spec.maxKg, step: spec.stepKg };
+  return {
+    min: Math.max(1, Math.ceil(spec.minKg / KG_PER_LB)),
+    max: Math.floor(spec.maxKg / KG_PER_LB),
+    step: spec.stepLb,
+  };
 }
 
 /** Returns a human message, or null when the weight is acceptable. */
-export function validateWeight(req: EquipmentRequirement, kg: number | null | undefined, unit: WeightUnit): string | null {
+export function validateWeight(
+  req: EquipmentRequirement,
+  kg: number | null | undefined,
+  unit: WeightUnit,
+): string | null {
   const spec = EQUIPMENT[req.equipment].weight;
   if (!spec) return null;
   if (kg === null || kg === undefined || !Number.isFinite(kg)) {
-    return req.optional ? "Enter a weight, or choose “No weight”." : "Enter the weight you’ll use.";
+    return req.optional
+      ? "Enter a weight, or choose “No weight”."
+      : "Enter the weight you’ll use.";
   }
   if (kg === 0) return req.optional ? null : "Enter the weight you’ll use.";
   const range = weightRangeInUnit(spec, unit);
@@ -253,7 +394,11 @@ export function validateWeight(req: EquipmentRequirement, kg: number | null | un
   return null;
 }
 
-export function validateLoadout(exerciseId: string, loadout: Partial<Record<EquipmentId, number | null>>, unit: WeightUnit): Partial<Record<EquipmentId, string>> {
+export function validateLoadout(
+  exerciseId: string,
+  loadout: Partial<Record<EquipmentId, number | null>>,
+  unit: WeightUnit,
+): Partial<Record<EquipmentId, string>> {
   const errors: Partial<Record<EquipmentId, string>> = {};
   for (const req of getWeightedRequirements(exerciseId)) {
     const message = validateWeight(req, loadout[req.equipment], unit);
@@ -263,7 +408,10 @@ export function validateLoadout(exerciseId: string, loadout: Partial<Record<Equi
 }
 
 /** Turns a loadout into the list stored with a session summary. */
-export function buildSessionLoads(exerciseId: string, loadout: Loadout): SessionLoad[] {
+export function buildSessionLoads(
+  exerciseId: string,
+  loadout: Loadout,
+): SessionLoad[] {
   return getWeightedRequirements(exerciseId).map((req) => ({
     equipment: req.equipment,
     kg: Math.max(0, loadout[req.equipment] ?? 0),
@@ -272,7 +420,11 @@ export function buildSessionLoads(exerciseId: string, loadout: Loadout): Session
 }
 
 /** One line per piece of kit worth showing: required kit, plus optional kit the user actually loaded. */
-export function equipmentSummary(exerciseId: string, loadout: Loadout, unit: WeightUnit): string[] {
+export function equipmentSummary(
+  exerciseId: string,
+  loadout: Loadout,
+  unit: WeightUnit,
+): string[] {
   const lines: string[] = [];
   for (const req of getEquipmentRequirements(exerciseId)) {
     const def = EQUIPMENT[req.equipment];
@@ -282,7 +434,9 @@ export function equipmentSummary(exerciseId: string, loadout: Loadout, unit: Wei
     }
     const kg = loadout[req.equipment] ?? 0;
     if (req.optional && kg <= 0) continue;
-    lines.push(`${def.name} · ${describeLoad({ equipment: req.equipment, kg, count: req.count ?? 1 }, unit)}`);
+    lines.push(
+      `${def.name} · ${describeLoad({ equipment: req.equipment, kg, count: req.count ?? 1 }, unit)}`,
+    );
   }
   return lines;
 }
@@ -325,7 +479,8 @@ export function saveLoadout(exerciseId: string, loadout: Loadout): void {
     const clean: Loadout = {};
     for (const req of getWeightedRequirements(exerciseId)) {
       const v = loadout[req.equipment];
-      if (typeof v === "number" && Number.isFinite(v) && v >= 0) clean[req.equipment] = v;
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0)
+        clean[req.equipment] = v;
     }
     all[exerciseId] = clean;
     window.localStorage.setItem(LOADS_KEY, JSON.stringify(all));
@@ -334,7 +489,10 @@ export function saveLoadout(exerciseId: string, loadout: Loadout): void {
   }
 }
 
-function acceptable(req: EquipmentRequirement, value: unknown): value is number {
+function acceptable(
+  req: EquipmentRequirement,
+  value: unknown,
+): value is number {
   if (typeof value !== "number" || !Number.isFinite(value)) return false;
   const spec = EQUIPMENT[req.equipment].weight;
   if (!spec) return false;
@@ -357,7 +515,12 @@ function parseLoadParam(param: string | null): Loadout {
   for (const part of param.split(",")) {
     const [id, raw] = part.split(":");
     const value = Number(raw);
-    if (id && raw !== undefined && raw.trim() !== "" && Number.isFinite(value)) {
+    if (
+      id &&
+      raw !== undefined &&
+      raw.trim() !== "" &&
+      Number.isFinite(value)
+    ) {
       out[id as EquipmentId] = value;
     }
   }
@@ -376,7 +539,10 @@ export function defaultWeightKg(req: EquipmentRequirement): number {
  * Priority: valid URL value → last value used for this exercise → default.
  * It never throws and never blocks, so old links and page refreshes keep working.
  */
-export function resolveLoadout(exerciseId: string, loadParam: string | null): Loadout {
+export function resolveLoadout(
+  exerciseId: string,
+  loadParam: string | null,
+): Loadout {
   const fromUrl = parseLoadParam(loadParam);
   const stored = readAllStoredLoads()[exerciseId] ?? {};
   const out: Loadout = {};
