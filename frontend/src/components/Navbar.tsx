@@ -24,7 +24,7 @@ export function Navbar({ onSettingsClick }: NavbarProps) {
           </div>
           <div>
             <h1 className="text-xl font-bold uppercase tracking-tight leading-none">
-              Fitness Coach
+              Smart Fitness Coach
             </h1>
             <p className="text-xs text-muted-foreground uppercase tracking-widest">
               Real-time Form Tracking
