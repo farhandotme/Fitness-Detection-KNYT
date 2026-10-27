@@ -19,6 +19,10 @@ import { voiceCoach } from "@/lib/voiceCoach";
 import { CameraPreview } from "@/components/CameraPreview";
 import { setPalmHandler } from "@/lib/handControl";
 import { RepPanel } from "@/components/RepPanel";
+import { FormZoneOverlay } from "@/components/FormZoneOverlay";
+import { FormCoachPanel } from "@/components/FormCoachPanel";
+import { useFormHistory } from "@/hooks/useFormHistory";
+import { getFormView } from "@/utils/formZone";
 import { HoldPanel } from "@/components/HoldPanel";
 import { LiveAngleChart, SessionAnalytics, toTelemetrySample, type TelemetrySample, type SessionSummary } from "@/components/SessionAnalytics";
 import { formatTime } from "@/utils/formatTime";
@@ -124,6 +128,17 @@ export function SessionPage() {
   } = useCamera(defaultExercise.cameraMirror ?? true);
   const { connected, socketError, data, lastRep, start, stop, sendFrame, canSendFrame } =
     useExerciseSocket(defaultExercise);
+  // Green / yellow / red live form guide (emitted by detectors that support it).
+  const formView = data ? getFormView(data) : null;
+  const formEvents = useFormHistory(formView?.event, currentSet);
+  // Keep showing the last known panel data when a frame is briefly missing
+  // (the socket hook clears `data` after 2.5 s of silence). Swapping the whole
+  // panel for a "connecting" placeholder and back made the layout jump.
+  const lastPanelDataRef = useRef<typeof data>(null);
+  if (data) lastPanelDataRef.current = data;
+  const lastFormViewRef = useRef<ReturnType<typeof getFormView>>(null);
+  if (formView) lastFormViewRef.current = formView;
+  const shownFormView = formView ?? lastFormViewRef.current;
 
   useEffect(() => {
     if (!data) return;
@@ -617,6 +632,10 @@ export function SessionPage() {
               className="rounded-[1.35rem]"
             />
 
+            {shownFormView && countdown === 0 && !isPaused && !isResting && (
+              <FormZoneOverlay view={shownFormView} className="rounded-[1.35rem]" />
+            )}
+
             <AnimatePresence>
               {countdown !== null && sessionStarted && countdown > 0 && (
                 <motion.div
@@ -717,7 +736,7 @@ export function SessionPage() {
                 <p className="text-[10px] font-bold uppercase tracking-[.22em] text-primary">
                   Live exercise data
                 </p>
-                <p className="mt-1 line-clamp-2 text-sm font-semibold leading-snug text-white">
+                <p className="mt-1 line-clamp-2 min-h-[2.5rem] text-sm font-semibold leading-snug text-white">
                   {data
                     ? repData?.feedback ||
                       holdData?.feedback ||
@@ -775,13 +794,15 @@ export function SessionPage() {
                 <Gauge className="h-3.5 w-3.5 text-accent" /> Visibility{" "}
                 {averageVisibility !== null ? `${averageVisibility}%` : "—"}
               </span>
-              {repData?.angle !== null && repData?.angle !== undefined && (
-                <span>Angle {Math.round(repData.angle)}°</span>
+              {exercise.mode === "reps" ? (
+                <span className="inline-block min-w-[78px] tabular-nums">
+                  Angle {Number.isFinite(repData?.angle) ? `${Math.round(repData.angle)}°` : "—"}
+                </span>
+              ) : (
+                <span className="inline-block min-w-[110px] tabular-nums">
+                  Form score {Number.isFinite(holdData?.form_score) ? `${Math.round(holdData.form_score)}/100` : "—"}
+                </span>
               )}
-              {holdData?.form_score !== null &&
-                holdData?.form_score !== undefined && (
-                  <span>Form score {Math.round(holdData.form_score)}/100</span>
-                )}
               <span className="ml-auto inline-flex items-center gap-1.5">
                 <span
                   className={cn(
@@ -854,20 +875,28 @@ export function SessionPage() {
               </div>
             ) : (
               <>
-              {panelData ? (
-              <div className="shrink-0">
+              {panelData || lastPanelDataRef.current ? (
+              <div className={cn("shrink-0 transition-opacity duration-300", !panelData && "opacity-60")}>
               {exercise.mode === "reps" ? (
                 <RepPanel
                   compact
-                  data={panelData as typeof repData}
+                  data={(panelData ?? lastPanelDataRef.current) as typeof repData}
                   lastRep={lastRep}
                   exerciseName={exercise.name}
                 />
               ) : (
                 <HoldPanel
                   compact
-                  data={panelData as typeof holdData}
+                  data={(panelData ?? lastPanelDataRef.current) as typeof holdData}
                   exerciseName={exercise.name}
+                />
+              )}
+              {shownFormView && (
+                <FormCoachPanel
+                  view={shownFormView}
+                  events={formEvents}
+                  targetReps={target}
+                  compact
                 />
               )}
               </div>
@@ -913,7 +942,7 @@ export function SessionPage() {
                 )}
               </div>
             )}
-              <LiveAngleChart samples={samples} exerciseName={exercise.name} className="lg:min-h-[170px] lg:flex-1 lg:[@media(min-height:701px)_and_(max-height:760px)]:min-h-[120px] lg:[@media(max-height:700px)]:min-h-[96px]" />
+              <LiveAngleChart samples={samples} exerciseName={exercise.name} />
               </>
             )}
           </div>}
