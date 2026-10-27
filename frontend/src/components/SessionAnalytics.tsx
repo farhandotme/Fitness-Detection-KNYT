@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import type { SessionLoad } from "@/config/equipment";
 import { X, Activity, TrendingUp } from "lucide-react";
 import { formatTime } from "@/utils/formatTime";
@@ -223,10 +224,19 @@ export function LiveAngleChart({
   exerciseName: string;
   className?: string;
 }) {
-  const orderedSamples = samples
+  // Fixed-width scrolling window. The x-axis used to be stretched between the
+  // first and last sample, so the whole curve re-scaled on every update (and
+  // jumped whenever old samples were pruned). Now a sample's x position only
+  // depends on its age, so existing points slide left and never reshuffle.
+  const WINDOW_MS = 15_000;
+  const allSamples = samples
     .filter((sample) => Number.isFinite(sample.at))
     .slice(-450)
     .sort((a, b) => a.at - b.at);
+  const windowEnd = allSamples.at(-1)?.at ?? 0;
+  const windowStart = windowEnd - WINDOW_MS;
+  const orderedSamples = allSamples.filter((sample) => sample.at >= windowStart);
+  const seenSeries = useRef<Set<string>>(new Set());
   const direct = orderedSamples.filter((sample) => sample.angle !== null);
   const left = orderedSamples.filter((sample) => sample.leftAngle !== null);
   const right = orderedSamples.filter((sample) => sample.rightAngle !== null);
@@ -237,15 +247,10 @@ export function LiveAngleChart({
     right.at(-1)?.angleLabel ??
     "Movement angle";
   const hasSamples = values.length > 0;
-  const firstAt = orderedSamples[0]?.at ?? 0;
-  const lastAt = orderedSamples.at(-1)?.at ?? firstAt;
-  const timeSpan = Math.max(1, lastAt - firstAt);
   // Plot space is 0-100 on both axes; the svg stretches to fill its box and
   // strokes use non-scaling-stroke, so the chart adapts to any free height.
-  const xPct = (sample: TelemetrySample, index: number) =>
-    firstAt === lastAt
-      ? (index / Math.max(1, orderedSamples.length - 1)) * 100
-      : ((sample.at - firstAt) / timeSpan) * 100;
+  const xPct = (sample: TelemetrySample, _index: number) =>
+    Math.max(0, Math.min(100, ((sample.at - windowStart) / WINDOW_MS) * 100));
   const yPct = (value: number) =>
     100 - (Math.max(0, Math.min(180, value)) / 180) * 100;
   const pathFor = (getValue: (sample: TelemetrySample) => number | null) => {
@@ -275,30 +280,35 @@ export function LiveAngleChart({
     { key: "overall", label, color: "#d5f66f", accessor: (sample: TelemetrySample) => sample.angle },
     { key: "left", label: "Left side", color: "#86c7d4", accessor: (sample: TelemetrySample) => sample.leftAngle },
     { key: "right", label: "Right side", color: "#d7a9ef", accessor: (sample: TelemetrySample) => sample.rightAngle },
-  ].filter(({ accessor }) => orderedSamples.some((sample) => accessor(sample) !== null));
+  ].filter(({ key, accessor }) => {
+    // Once a series has appeared it stays in the legend, so brief gaps in
+    // tracking cannot make legend entries pop in and out.
+    if (allSamples.some((sample) => accessor(sample) !== null)) seenSeries.current.add(key);
+    return seenSeries.current.has(key);
+  });
 
   return (
     <section
       className={cn(
-        "flex min-h-[200px] flex-col rounded-[1.25rem] border border-white/8 bg-[#151c25] px-4 py-3 [@media(max-height:700px)]:py-2",
+        "flex h-[210px] shrink-0 flex-col overflow-hidden rounded-[1.25rem] border border-white/8 bg-[#151c25] px-4 py-3 [@media(max-height:700px)]:py-2",
         className,
       )}
       aria-label={`${exerciseName} live movement chart`}
     >
-      <div className="mb-1.5 flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
-        <div className="min-w-0">
-          <p className="text-[10px] font-bold uppercase tracking-[.18em] text-slate-500">Movement over time · 0–180°</p>
+      <div className="mb-1.5 flex h-[30px] shrink-0 items-center justify-between gap-x-3 overflow-hidden">
+        <div className="min-w-0 flex-1">
+          <p className="truncate whitespace-nowrap text-[10px] font-bold uppercase tracking-[.18em] text-slate-500">Movement · 0–180°</p>
           <h2 className={cn("mt-0.5 truncate text-sm font-bold text-slate-100", hasSamples && "sr-only")}>{hasSamples ? label : "Waiting for movement data"}</h2>
         </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5" aria-label="Chart legend">
+        <div className="flex shrink-0 flex-nowrap items-center gap-x-3 whitespace-nowrap" aria-label="Chart legend">
           {series.map(({ key, label: seriesLabel, color }) => (
-            <span key={key} className="inline-flex items-center gap-2 text-xs text-slate-300">
+            <span key={key} className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
               <i className="h-0.5 w-4 rounded-full" style={{ backgroundColor: color }} />
               {seriesLabel}
             </span>
           ))}
           {latestValue !== null && (
-            <span className="rounded-lg border border-primary/20 bg-primary/8 px-2.5 py-1 font-mono text-xs font-bold tabular-nums text-primary">
+            <span className="inline-block min-w-[96px] rounded-lg border border-primary/20 bg-primary/8 px-2.5 py-1 text-center font-mono text-xs font-bold tabular-nums text-primary">
               {latestValue.toFixed(1)}°
               <span className="ml-1.5 font-sans text-[10px] font-semibold text-slate-400">latest</span>
             </span>
@@ -362,9 +372,9 @@ export function LiveAngleChart({
             </div>
           </div>
           <div className="mt-1 flex shrink-0 items-center justify-between pl-10 font-mono text-[10px] text-slate-500">
-            <span>{formatSampleTime(firstAt)}</span>
-            <span className="text-slate-600">SESSION TIME · {orderedSamples.length} samples · latest 90 seconds</span>
-            <span>{formatSampleTime(lastAt)}</span>
+            <span>−{WINDOW_MS / 1000}s</span>
+            <span className="text-slate-600">LAST {WINDOW_MS / 1000} SECONDS</span>
+            <span>now</span>
           </div>
         </>
       ) : (
