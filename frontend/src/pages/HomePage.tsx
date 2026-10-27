@@ -43,6 +43,9 @@ const CATEGORIES: {
   },
 ];
 
+// Red mouse pointer shown over exercises that are still in progress (look only - still clickable)
+const RED_BLOCKED_CURSOR = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='none' stroke='%23ef4444' stroke-width='3.5'/><line x1='8.5' y1='23.5' x2='23.5' y2='8.5' stroke='%23ef4444' stroke-width='3.5'/></svg>") 16 16, not-allowed`;
+
 export function HomePage() {
   const [activeCategory, setActiveCategory] = useState<
     ExerciseCategory | "all"
@@ -198,11 +201,17 @@ export function HomePage() {
             <Link
               key={ex.id}
               href={`/exercise/${ex.id}`}
-              className="group block"
+              className="group block relative"
+              style={ex.available ? undefined : { cursor: RED_BLOCKED_CURSOR }}
             >
               <div
                 data-testid={`card-exercise-${ex.id}`}
-                className="bg-card border border-card-border rounded-3xl p-5 h-full min-h-61.25 transition-all duration-300 hover:border-primary/50 hover:-translate-y-1 hover:shadow-xl hover:shadow-primary/10 relative overflow-hidden flex flex-col justify-between"
+                className={cn(
+                  "border rounded-3xl p-5 h-full min-h-61.25 transition-all duration-300 relative overflow-hidden flex flex-col justify-between",
+                  ex.available
+                    ? "bg-black border-card-border hover:border-primary/50 hover:-translate-y-1 hover:shadow-xl hover:shadow-primary/10"
+                    : "bg-zinc-600 grayscale opacity-60 border-red-500/60 border-dashed",
+                )}
               >
                 <div className="absolute right-0 top-0 z-0 h-36 w-44 overflow-hidden rounded-bl-[4rem] bg-linear-to-br from-primary/15 via-accent/10 to-transparent">
                   {ex.imageUrl ? (
@@ -216,19 +225,21 @@ export function HomePage() {
                   )}
                 </div>
 
-                {/* Mode Badge */}
-                <div className="absolute top-4 right-4 z-10">
-                  <span
-                    className={cn(
-                      "px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md",
-                      ex.mode === "reps"
-                        ? "bg-accent/20 text-accent"
-                        : "bg-primary/20 text-primary",
-                    )}
-                  >
-                    {ex.mode}
-                  </span>
-                </div>
+                {/* Mode badge */}
+                {ex.available && (
+                  <div className="absolute top-4 right-4 z-10">
+                    <span
+                      className={cn(
+                        "px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md",
+                        ex.mode === "reps"
+                          ? "bg-accent/20 text-accent"
+                          : "bg-primary/20 text-primary",
+                      )}
+                    >
+                      {ex.mode}
+                    </span>
+                  </div>
+                )}
 
                 <div className="mb-8">
                   <div className="w-12 h-1 rounded-full bg-accent mb-7 transition-all group-hover:w-20" />
@@ -255,6 +266,12 @@ export function HomePage() {
                   </div>
                 )}
               </div>
+              {!ex.available && (
+                <span className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md bg-red-500/15 text-red-500 border border-red-500/60">
+                  <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
+                  Work in progress
+                </span>
+              )}
             </Link>
           ))}
         </div>

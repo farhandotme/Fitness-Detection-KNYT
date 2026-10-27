@@ -10,6 +10,12 @@ export type ExerciseCategory =
 
 export interface ExerciseConfig {
   id: string; // matches the URL route param
+  /**
+   * Manual switch: true = ready to use, false = still being built.
+   * Unavailable exercises show greyed out with a "Work in progress" badge
+   * on the home screen and can't be opened.
+   */
+  available: boolean;
   name: string;
   tagline: string;
   category: ExerciseCategory;
@@ -28,6 +34,7 @@ export const exercises: ExerciseConfig[] = [
   // Upper Body (reps)
   {
     id: "pushup",
+    available: false,
     name: "Push-Up",
     wsRoute: "/ws/pushup",
     mode: "reps",
@@ -44,6 +51,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "bicep_curl_both",
+    available: true,
     name: "Bicep Curl (Both Arms)",
     wsRoute: "/ws/bicep_curl_both_arm",
     mode: "reps",
@@ -60,6 +68,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "shoulder_press",
+    available: true,
     name: "Shoulder Press",
     wsRoute: "/ws/shoulder_press",
     mode: "reps",
@@ -76,6 +85,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lateral_raise",
+    available: true,
     name: "Lateral Raise",
     wsRoute: "/ws/lateral_raise",
     mode: "reps",
@@ -92,6 +102,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "pike_pushup",
+    available: true,
     name: "Pike Push-Up",
     wsRoute: "/ws/pike_pushup",
     mode: "reps",
@@ -108,6 +119,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "arnold_press",
+    available: true,
     name: "Arnold Press",
     wsRoute: "/ws/arnold_press",
     mode: "reps",
@@ -124,6 +136,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "bent_over_row",
+    available: true,
     name: "Bent Over Row",
     wsRoute: "/ws/bent_over_row",
     mode: "reps",
@@ -141,6 +154,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "muay_thai_jab",
+    available: true,
     name: "Muay Thai Jab",
     wsRoute: "/ws/muay_thai_jab",
     mode: "reps",
@@ -157,6 +171,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "Straight_knee_strike",
+    available: true,
     name: "Straight Knee Strike",
     wsRoute: "/ws/muay_thai_straight_knee_strike",
     mode: "reps",
@@ -173,6 +188,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "Muay_thai_upper_cut",
+    available: true,
     name: "Muay Thai Upper cut",
     wsRoute: "/ws/muay_thai_uppercut",
     mode: "reps",
@@ -191,6 +207,7 @@ export const exercises: ExerciseConfig[] = [
   // Lower Body (reps)
   {
     id: "squat",
+    available: true,
     name: "Squat",
     wsRoute: "/ws/squat",
     mode: "reps",
@@ -207,6 +224,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lunge",
+    available: true,
     name: "Lunge",
     wsRoute: "/ws/lunge",
     mode: "reps",
@@ -223,6 +241,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "sumo_squat",
+    available: true,
     name: "Sumo Squat",
     wsRoute: "/ws/sumo_squat",
     mode: "reps",
@@ -239,6 +258,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "calf_raise",
+    available: true,
     name: "Calf Raise",
     wsRoute: "/ws/calf_raise",
     mode: "reps",
@@ -255,6 +275,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "single_leg_squat",
+    available: true,
     name: "Single Leg Squat",
     wsRoute: "/ws/single_leg_squat",
     mode: "reps",
@@ -273,6 +294,7 @@ export const exercises: ExerciseConfig[] = [
   // Lower Body (hold)
   {
     id: "bridge_hold",
+    available: true,
     name: "Bridge Hold",
     wsRoute: "/ws/bridge_hold",
     mode: "hold",
@@ -289,6 +311,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "advanced_bridge",
+    available: true,
     name: "Advanced Bridge",
     wsRoute: "/ws/advanced_bridge_pose",
     mode: "hold",
@@ -305,6 +328,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "wall_sit",
+    available: true,
     name: "Wall Sit",
     wsRoute: "/ws/wall_sit",
     mode: "hold",
@@ -321,6 +345,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "chair_pose",
+    available: true,
     name: "Chair Pose",
     wsRoute: "/ws/chair_pose",
     mode: "hold",
@@ -339,6 +364,7 @@ export const exercises: ExerciseConfig[] = [
   // Core (reps)
   {
     id: "bicycle_crunch",
+    available: true,
     name: "Bicycle Crunch",
     wsRoute: "/ws/bicycle_crunch",
     mode: "reps",
@@ -355,6 +381,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "bird_dog",
+    available: true,
     name: "Bird Dog",
     wsRoute: "/ws/bird_dog",
     mode: "reps",
@@ -371,6 +398,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "dead_bug",
+    available: true,
     name: "Dead Bug",
     wsRoute: "/ws/dead_bug",
     mode: "reps",
@@ -387,6 +415,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "flutter_kicks",
+    available: true,
     name: "Flutter Kicks",
     wsRoute: "/ws/flutter_kicks",
     mode: "reps",
@@ -403,6 +432,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "leg_raise",
+    available: true,
     name: "Leg Raise",
     wsRoute: "/ws/leg_raise",
     mode: "reps",
@@ -420,6 +450,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "russian_twist",
+    available: true,
     name: "Russian Twist",
     wsRoute: "/ws/russian_twist",
     mode: "reps",
@@ -438,6 +469,7 @@ export const exercises: ExerciseConfig[] = [
   // Core (hold)
   {
     id: "plank_hold",
+    available: true,
     name: "Plank Hold",
     wsRoute: "/ws/plank_hold",
     mode: "hold",
@@ -454,6 +486,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "side_plank",
+    available: true,
     name: "Side Plank",
     wsRoute: "/ws/side_plank",
     mode: "hold",
@@ -470,6 +503,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "hollow_hold",
+    available: true,
     name: "Hollow Hold",
     wsRoute: "/ws/hollow_hold",
     mode: "hold",
@@ -488,6 +522,7 @@ export const exercises: ExerciseConfig[] = [
   // Cardio (reps)
   {
     id: "jumping_jack",
+    available: true,
     name: "Jumping Jack",
     wsRoute: "/ws/jumping-jack",
     mode: "reps",
@@ -504,6 +539,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "star_jack",
+    available: true,
     name: "Star Jack",
     wsRoute: "/ws/star-jack",
     mode: "reps",
@@ -519,6 +555,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "high_knees",
+    available: true,
     name: "High Knees",
     wsRoute: "/ws/high_knees",
     mode: "reps",
@@ -535,6 +572,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "mountain_climber",
+    available: true,
     name: "Mountain Climber",
     wsRoute: "/ws/mountain_climber",
     mode: "reps",
@@ -551,6 +589,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "butt_kicks",
+    available: true,
     name: "Butt Kicks",
     wsRoute: "/ws/butt_kicks",
     mode: "reps",
@@ -566,6 +605,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "tuck_jump",
+    available: true,
     name: "Tuck Jump",
     wsRoute: "/ws/tuck_jump",
     mode: "reps",
@@ -582,6 +622,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "standing_cross_crunch",
+    available: true,
     name: "Standing Cross Crunch",
     wsRoute: "/ws/standing_cross_crunch",
     mode: "reps",
@@ -600,6 +641,7 @@ export const exercises: ExerciseConfig[] = [
   // Full Body (reps)
   {
     id: "hindu_pushup",
+    available: true,
     name: "Hindu Push-Up",
     wsRoute: "/ws/hindu_pushup",
     mode: "reps",
@@ -616,6 +658,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "inchworm",
+    available: true,
     name: "Inchworm",
     wsRoute: "/ws/inchworm",
     mode: "reps",
@@ -632,6 +675,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "skandha_chakra",
+    available: true,
     name: "Skandha Chakra",
     wsRoute: "/ws/skandha_chakra",
     mode: "reps",
@@ -648,6 +692,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "arm_circles",
+    available: true,
     name: "Arm Circles",
     wsRoute: "/ws/arm_circles",
     mode: "reps",
@@ -666,6 +711,7 @@ export const exercises: ExerciseConfig[] = [
   // Full Body (hold)
   {
     id: "superman",
+    available: true,
     name: "Superman Hold",
     wsRoute: "/ws/superman",
     mode: "hold",
@@ -685,6 +731,7 @@ export const exercises: ExerciseConfig[] = [
   // Mobility / Yoga (hold)
   {
     id: "tree_pose",
+    available: true,
     name: "Tree Pose",
     wsRoute: "/ws/tree_pose",
     mode: "hold",
@@ -701,6 +748,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "warrior_ii",
+    available: true,
     name: "Warrior II",
     wsRoute: "/ws/warrior_ii",
     mode: "hold",
@@ -717,6 +765,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "cobra_pose",
+    available: true,
     name: "Cobra Pose",
     wsRoute: "/ws/cobra_pose",
     mode: "hold",
@@ -734,6 +783,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "downward_dog",
+    available: true,
     name: "Downward Dog",
     wsRoute: "/ws/downward_dog",
     mode: "hold",
@@ -750,6 +800,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "dancer_pose",
+    available: true,
     name: "Dancer Pose",
     wsRoute: "/ws/dancer_pose",
     mode: "hold",
@@ -766,6 +817,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "triangle_pose",
+    available: true,
     name: "Triangle Pose",
     wsRoute: "/ws/triangle_pose",
     mode: "hold",
@@ -782,6 +834,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "peacock_pose",
+    available: true,
     name: "Peacock Pose",
     wsRoute: "/ws/peacock_pose",
     mode: "hold",
@@ -798,6 +851,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "half_moon",
+    available: true,
     name: "Half Moon",
     wsRoute: "/ws/half_moon",
     mode: "hold",
@@ -814,6 +868,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "reverse_warrior",
+    available: true,
     name: "Reverse Warrior",
     wsRoute: "/ws/reverse_warrior",
     mode: "hold",
@@ -830,6 +885,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "standing_forward_fold",
+    available: true,
     name: "Standing Forward Fold",
     wsRoute: "/ws/standing_forward_fold",
     mode: "hold",
@@ -846,6 +902,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "childs_pose",
+    available: true,
     name: "Child's Pose",
     wsRoute: "/ws/childs_pose",
     mode: "hold",
@@ -862,6 +919,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "shoulder_stand",
+    available: true,
     name: "Shoulder Stand",
     wsRoute: "/ws/shoulder_stand",
     mode: "hold",
@@ -880,6 +938,7 @@ export const exercises: ExerciseConfig[] = [
   // Mobility (reps)
   {
     id: "front_leg_swing",
+    available: true,
     name: "Front Leg Swing",
     wsRoute: "/ws/front_leg_swing",
     mode: "reps",
@@ -895,6 +954,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "side_leg_swing",
+    available: true,
     name: "Side Leg Swing",
     wsRoute: "/ws/side_leg_swing",
     mode: "reps",
@@ -911,6 +971,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "windmill",
+    available: true,
     name: "Windmill Rotation",
     wsRoute: "/ws/windmill",
     mode: "reps",
@@ -927,6 +988,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "front_raise",
+    available: true,
     name: "Front Raise",
     wsRoute: "/ws/front_raise",
     mode: "reps",
@@ -944,6 +1006,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "seated_cable_shrug",
+    available: true,
     name: "Seated Cable Shrug",
     wsRoute: "/ws/seated_cable_shrug",
     mode: "reps",
@@ -961,6 +1024,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "tricep_dip",
+    available: true,
     name: "Tricep Dip",
     wsRoute: "/ws/tricep_dip",
     mode: "reps",
@@ -978,6 +1042,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "standing_trunk_rotation",
+    available: true,
     name: "Standing Trunk Rotation",
     wsRoute: "/ws/standing_trunk_rotation",
     mode: "reps",
@@ -995,6 +1060,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "single_arm_cable_lateral_raise_crossbody",
+    available: true,
     name: "Single Arm Cable Lateral Raise (Crossbody)",
     wsRoute: "/ws/single_arm_cable_lateral_raise_crossbody",
     mode: "reps",
@@ -1012,6 +1078,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "cable_upright_row",
+    available: true,
     name: "Cable Upright Row",
     wsRoute: "/ws/cable_upright_row",
     mode: "reps",
@@ -1029,6 +1096,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "dumbbell_pull_over",
+    available: true,
     name: "Dumbbell Pull Over",
     wsRoute: "/ws/dumbbell_pull_over",
     mode: "reps",
@@ -1045,6 +1113,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "rope_tricep_pushdown",
+    available: true,
     name: "Rope Tricep",
     wsRoute: "/ws/rope_tricep",
     mode: "reps",
@@ -1062,6 +1131,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "sit_up",
+    available: true,
     name: "Sit Up",
     wsRoute: "/ws/sit_up",
     mode: "reps",
@@ -1079,6 +1149,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lateral_lunge",
+    available: true,
     name: "Lateral Lunge",
     wsRoute: "/ws/lateral_lunge",
     mode: "reps",
@@ -1095,6 +1166,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "bulgarian_split_squat",
+    available: true,
     name: "Bulgarian Split Squat",
     wsRoute: "/ws/bulgarian_split_squat",
     mode: "reps",
@@ -1112,6 +1184,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "cross_jacks",
+    available: true,
     name: "Cross Jacks",
     wsRoute: "/ws/cross_jacks",
     mode: "reps",
@@ -1128,6 +1201,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "skier_jumping_jacks",
+    available: true,
     name: "Skier jumping Jacks",
     wsRoute: "/ws/skier_jumping_jacks",
     mode: "reps",
@@ -1145,6 +1219,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "squat_jacks",
+    available: true,
     name: "Squat Jacks",
     wsRoute: "/ws/squat_jacks",
     mode: "reps",
@@ -1161,6 +1236,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "battle_rope_cardio",
+    available: true,
     name: "Battle Rope Cardio",
     wsRoute: "/ws/battle_rope",
     mode: "reps",
@@ -1178,6 +1254,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "line_hop",
+    available: true,
     name: "Line Hop",
     wsRoute: "/ws/line_hop",
     mode: "reps",
@@ -1195,6 +1272,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "knee_strike",
+    available: true,
     name: "Knee Strike",
     wsRoute: "/ws/knee_strike",
     mode: "reps",
@@ -1212,6 +1290,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "dumbbell_reverse_fly",
+    available: true,
     name: "Dumbbell Reverse Fly",
     wsRoute: "/ws/dumbbell_reverse_fly",
     mode: "reps",
@@ -1229,6 +1308,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "skipping",
+    available: true,
     name: "Skipping",
     wsRoute: "/ws/skipping",
     mode: "reps",
@@ -1246,6 +1326,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "alternating-toe-touch",
+    available: true,
     name: "Alternating Toe Touch",
     wsRoute: "/ws/alternating_toe_touch",
     mode: "reps",
@@ -1262,6 +1343,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "standing_side_leg_raise",
+    available: true,
     name: "Standing Side Leg Raise",
     wsRoute: "/ws/standing_side_leg_raise",
     mode: "reps",
@@ -1279,6 +1361,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "hamstring_curl",
+    available: true,
     name: "Hamstring Curl",
     wsRoute: "/ws/hamstring_curl",
     mode: "reps",
@@ -1296,6 +1379,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "standing_hamstring_curl",
+    available: true,
     name: "Standing Hamstring Curl",
     wsRoute: "/ws/standing_hamstring_curl",
     mode: "reps",
@@ -1313,6 +1397,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lying_chest_fly",
+    available: true,
     name: "Lying Chest Fly",
     wsRoute: "/ws/lying_chest_fly",
     mode: "reps",
@@ -1330,6 +1415,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lying_chest_press",
+    available: true,
     name: "Lying Chest Press",
     wsRoute: "/ws/lying_chest_press",
     mode: "reps",
@@ -1347,6 +1433,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "frog_jumps",
+    available: true,
     name: "Frog Jumps",
     wsRoute: "/ws/frog_jumps",
     mode: "reps",
@@ -1364,6 +1451,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "burpees",
+    available: true,
     name: "Burpees",
     wsRoute: "/ws/burpees",
     mode: "reps",
@@ -1381,6 +1469,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "squat_thrusts",
+    available: true,
     name: "Squat Thrusts",
     wsRoute: "/ws/squat_thrusts",
     mode: "reps",
@@ -1398,6 +1487,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "overhead_triceps_extension",
+    available: true,
     name: "Overhead Triceps Extension",
     wsRoute: "/ws/overhead_triceps_extension/both",
     mode: "reps",
@@ -1415,6 +1505,7 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "lunge_to_knee_drive",
+    available: true,
     name: "Lunge to Knee Drive",
     wsRoute: "/ws/lunge_to_knee_drive",
     mode: "reps",
