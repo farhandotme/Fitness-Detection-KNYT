@@ -107,7 +107,7 @@ _CORE_LANDMARKS = (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP)
 class PoseEngine:
     def __init__(
         self,
-        running_mode: Optional[vision.RunningMode] = None,
+        running_mode: Optional[vision.RunningMode] = None, # type: ignore
         min_detection_confidence: float = DEFAULT_MIN_DETECTION_CONFIDENCE,
         min_presence_confidence: float = DEFAULT_MIN_PRESENCE_CONFIDENCE,
         min_tracking_confidence: float = DEFAULT_MIN_TRACKING_CONFIDENCE,
