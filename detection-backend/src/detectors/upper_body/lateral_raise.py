@@ -33,8 +33,22 @@ STABILIZED_LANDMARK_INDICES = (
 REST_ANGLE = 35.0
 RAISE_ANGLE = 85.0
 
-LIFT_RAISED_THRESH = 72.0
+# Lift score 60 == ~65 degrees of arm abduction. Arms that are roughly level with the
+# shoulders (the correct end position) read ~65-95 degrees on camera, so this is low
+# enough that a proper shoulder-height rep always registers as "reached the top".
+LIFT_RAISED_THRESH = 60.0
 LIFT_GROUNDED_THRESH = 24.0
+
+# --- SHOULDER-HEIGHT RULE ---
+# Reaching shoulder height = good. Going ABOVE shoulder height = flaw.
+# An arm level with the shoulder is ~90 degrees from the torso; allow a tolerance
+# for tracking noise before calling it "above the shoulder".
+SHOULDER_HEIGHT_MAX_ANGLE = 104.0
+# Second, independent check: wrist clearly higher than the shoulder, measured in
+# torso lengths (0.0 == wrist exactly at shoulder level).
+WRIST_ABOVE_SHOULDER_RATIO = 0.18
+# The overshoot must persist this long so one jittery frame can't flag a good rep.
+OVERRAISE_MIN_SECONDS = 0.12
 MIN_ANGLE_DELTA = 18.0
 MIN_REP_DURATION = 0.25
 MAX_REP_DURATION = 6.0
@@ -44,13 +58,13 @@ PARTIAL_REP_MARGIN = 12.0
 PARTIAL_REP_MIN_RISE = 16.0
 PARTIAL_REP_BOUNCE = 7.0
 
-TORSO_LEAN_DELTA_DEG = 14.0
-SHRUG_DELTA_RATIO = 0.10
-ASYMMETRY_DEG = 18.0
+# Secondary form checks. Loosened so normal landmark jitter and the natural
+# shoulder movement while lifting don't flag clean reps.
+TORSO_LEAN_DELTA_DEG = 20.0
+SHRUG_DELTA_RATIO = 0.20
+ASYMMETRY_DEG = 28.0
 
-# --- NEW STRICT BIOMECHANICS ---
-ELBOW_BEND_MIN_DEG = 135.0  # Allows for the necessary slight bend
-ELBOW_LOCKOUT_MAX_DEG = 172.0  # Penalizes straight, locked arms
+ELBOW_BEND_MIN_DEG = 120.0  # Only flag clearly bent arms (a slight bend is fine)
 MIN_LATERAL_WRIST_SPREAD = (
     1.6  # Wrists must be 1.6x wider than shoulders (blocks front raise)
 )
@@ -63,10 +77,10 @@ PACE_SLOW_RPM = 15.0
 PACE_FAST_RPM = 55.0
 
 MISTAKE_PENALTY = {
+    "raised_above_shoulder": 30,
     "poor_posture": 15,
     "shrugging": 15,
     "elbows_too_bent": 10,
-    "locked_elbows": 15,  # New penalty
     "asymmetric_raise": 15,
 }
 
@@ -193,6 +207,10 @@ class LateralRaiseAnalyzer:
         self._rep_max_elbow_angle = 0.0
         self._rep_max_asymmetry = 0.0
         self._rep_min_lateral_spread = float("inf")
+        self._smoothed_left_angle: Optional[float] = None
+        self._smoothed_right_angle: Optional[float] = None
+        self._rep_overraise_time = 0.0
+        self._rep_peak_angle = 0.0
         self.form_scores: deque = deque(maxlen=SCORE_HISTORY)
         self._rep_complete_times: deque = deque(maxlen=RPM_WINDOW)
 
@@ -360,6 +378,37 @@ class LateralRaiseAnalyzer:
         )
         arm_gap = abs(left_angle - right_angle)
 
+        # Per-arm smoothed abduction angle + wrist height above the shoulder line.
+        # Together these answer one question: "is the arm ABOVE shoulder height?"
+        self._smoothed_left_angle = (
+            left_angle
+            if self._smoothed_left_angle is None
+            else a0 * left_angle + (1 - a0) * self._smoothed_left_angle
+        )
+        self._smoothed_right_angle = (
+            right_angle
+            if self._smoothed_right_angle is None
+            else a0 * right_angle + (1 - a0) * self._smoothed_right_angle
+        )
+        peak_arm_angle = max(self._smoothed_left_angle, self._smoothed_right_angle)
+        torso_len_for_rise = max(
+            _dist(_midpoint(l_shoulder, r_shoulder), _midpoint(l_hip, r_hip)), 1e-6
+        )
+        wrist_rise = max(
+            (l_shoulder.y - l_wrist.y) / torso_len_for_rise,
+            (r_shoulder.y - r_wrist.y) / torso_len_for_rise,
+        )
+        above_shoulder_now = (
+            peak_arm_angle > SHOULDER_HEIGHT_MAX_ANGLE
+            or wrist_rise > WRIST_ABOVE_SHOULDER_RATIO
+        )
+        dt = (
+            max(0.0, t - self.last_timestamp_s)
+            if self.last_timestamp_s is not None
+            else 0.0
+        )
+        self.last_timestamp_s = t
+
         raw_lift = _lift_score(raw_angle)
         self.smoothed_lift = (
             raw_lift
@@ -451,7 +500,13 @@ class LateralRaiseAnalyzer:
                 # This frame is already past LIFT_RAISED_THRESH (> WORK_ZONE_LIFT_THRESH),
                 # so it's a valid first sample of the working range.
                 self._rep_min_lateral_spread = lateral_spread_ratio
-                if lateral_spread_ratio < MIN_LATERAL_WRIST_SPREAD:
+                self._rep_overraise_time = dt if above_shoulder_now else 0.0
+                self._rep_peak_angle = peak_arm_angle
+                if above_shoulder_now:
+                    response["feedback"] = (
+                        "Too high — stop at shoulder height, then lower."
+                    )
+                elif lateral_spread_ratio < MIN_LATERAL_WRIST_SPREAD:
                     # Real-time heads-up only. The rep isn't blocked here — it's
                     # judged on the *whole* working range at completion below, so a
                     # single noisy frame can't wrongly let a front raise through.
@@ -481,6 +536,15 @@ class LateralRaiseAnalyzer:
                 self._rep_max_asymmetry = max(
                     self._rep_max_asymmetry, self._smoothed_arm_gap
                 )
+                self._rep_peak_angle = max(self._rep_peak_angle, peak_arm_angle)
+
+            # Time spent above shoulder height during this rep (any point of the
+            # movement, so it can't be dodged by only checking the working zone).
+            if above_shoulder_now:
+                self._rep_overraise_time += dt
+                response["feedback"] = "Too high — stop at shoulder height, then lower."
+            elif self.smoothed_lift >= LIFT_RAISED_THRESH:
+                response["feedback"] = "Shoulder height — now lower down."
 
             if self.last_smoothed_lift is not None:
                 self._lift_acc += abs(self.smoothed_lift - self.last_smoothed_lift)
@@ -520,14 +584,14 @@ class LateralRaiseAnalyzer:
                 self.rep_count += 1
                 rep_class = self._classify_tempo(rep_duration)
 
+                if self._rep_overraise_time >= OVERRAISE_MIN_SECONDS:
+                    self._current_rep_issues.add("raised_above_shoulder")
                 if self._rep_max_torso_lean_delta > TORSO_LEAN_DELTA_DEG:
                     self._current_rep_issues.add("poor_posture")
                 if self._rep_max_shrug_delta > SHRUG_DELTA_RATIO:
                     self._current_rep_issues.add("shrugging")
                 if self._rep_min_elbow_angle < ELBOW_BEND_MIN_DEG:
                     self._current_rep_issues.add("elbows_too_bent")
-                if self._rep_max_elbow_angle > ELBOW_LOCKOUT_MAX_DEG:
-                    self._current_rep_issues.add("locked_elbows")
                 if self._rep_max_asymmetry > ASYMMETRY_DEG:
                     self._current_rep_issues.add("asymmetric_raise")
 
@@ -538,10 +602,10 @@ class LateralRaiseAnalyzer:
                 self._rep_complete_times.append(t)
 
                 issue_messages = {
+                    "raised_above_shoulder": "You went above shoulder height — stop when your arms are level with your shoulders.",
                     "poor_posture": "Keep your torso still.",
                     "shrugging": "Keep your shoulders down.",
                     "elbows_too_bent": "Don't bend elbows too much.",
-                    "locked_elbows": "Keep a slight bend in your arms — don't lock your elbows straight.",
                     "asymmetric_raise": "Raise both arms evenly.",
                 }
                 messages = [issue_messages[i] for i in sorted(self._current_rep_issues)]
@@ -567,6 +631,8 @@ class LateralRaiseAnalyzer:
                 )
             self.rep_start_time = None
             self._lift_acc = 0.0
+            self._rep_overraise_time = 0.0
+            self._rep_peak_angle = 0.0
             self._current_rep_issues.clear()
 
         self.last_smoothed_lift = self.smoothed_lift
