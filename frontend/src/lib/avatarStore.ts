@@ -72,12 +72,16 @@ export async function uploadAvatarPhoto(file: File): Promise<StoredAvatar> {
     throw new Error("That image is too large (8MB max)");
   }
 
-  const sigRes = await fetch(`${getApiBase()}/api/avatars/signature`, { method: "POST" });
+  const sigRes = await fetch(`${getApiBase()}/api/avatars/signature`, {
+    method: "POST",
+  });
   if (sigRes.status === 503) {
     throw new AvatarUploadsDisabledError();
   }
   if (!sigRes.ok) {
-    const body = await sigRes.json().catch(() => ({ message: sigRes.statusText }));
+    const body = await sigRes
+      .json()
+      .catch(() => ({ message: sigRes.statusText }));
     throw new Error(body.message || "Couldn't start the photo upload");
   }
   const sig = (await sigRes.json()) as {
@@ -97,16 +101,22 @@ export async function uploadAvatarPhoto(file: File): Promise<StoredAvatar> {
   form.append("signature", sig.signature);
   form.append("transformation", sig.transformation);
 
-  const uploadRes = await fetch(`https://api.cloudinary.com/v1_1/${sig.cloudName}/image/upload`, {
-    method: "POST",
-    body: form,
-  });
+  const uploadRes = await fetch(
+    `https://api.cloudinary.com/v1_1/${sig.cloudName}/image/upload`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
   if (!uploadRes.ok) {
     throw new Error("Photo upload failed - please try again");
   }
   const uploaded = (await uploadRes.json()) as { secure_url: string };
 
-  const avatar: StoredAvatar = { url: uploaded.secure_url, publicId: sig.publicId };
+  const avatar: StoredAvatar = {
+    url: uploaded.secure_url,
+    publicId: sig.publicId,
+  };
   setMyAvatarRecord(avatar);
   return avatar;
 }
@@ -183,9 +193,35 @@ function pick<T>(rand: () => number, options: readonly T[]): T {
   return options[Math.floor(rand() * options.length) % options.length];
 }
 
-const BG_COLORS = ["#F87171", "#FB923C", "#FBBF24", "#A3E635", "#34D399", "#22D3EE", "#60A5FA", "#A78BFA", "#F472B6", "#FB7185"] as const;
-const SKIN_TONES = ["#FFDBB4", "#EDB98A", "#D08B5B", "#AE5D29", "#8D5524", "#5C3A21"] as const;
-const HAIR_COLORS = ["#2C1B18", "#4A2C1B", "#8C5A2B", "#D4A24C", "#A85C32", "#111111", "#6B4226"] as const;
+const BG_COLORS = [
+  "#F87171",
+  "#FB923C",
+  "#FBBF24",
+  "#A3E635",
+  "#34D399",
+  "#22D3EE",
+  "#60A5FA",
+  "#A78BFA",
+  "#F472B6",
+  "#FB7185",
+] as const;
+const SKIN_TONES = [
+  "#FFDBB4",
+  "#EDB98A",
+  "#D08B5B",
+  "#AE5D29",
+  "#8D5524",
+  "#5C3A21",
+] as const;
+const HAIR_COLORS = [
+  "#2C1B18",
+  "#4A2C1B",
+  "#8C5A2B",
+  "#D4A24C",
+  "#A85C32",
+  "#111111",
+  "#6B4226",
+] as const;
 
 /** Cute, flat-illustration-style face - deterministic from `seed`. Returns an inline SVG data URI ready to drop straight into an <img src>. */
 export function generateCartoonAvatar(seed: string): string {
@@ -194,7 +230,14 @@ export function generateCartoonAvatar(seed: string): string {
   const bg = pick(rand, BG_COLORS);
   const skin = pick(rand, SKIN_TONES);
   const hairColor = pick(rand, HAIR_COLORS);
-  const hairStyle = pick(rand, ["bald", "short", "curly", "bun", "long", "flat-top"] as const);
+  const hairStyle = pick(rand, [
+    "bald",
+    "short",
+    "curly",
+    "bun",
+    "long",
+    "flat-top",
+  ] as const);
   const eyeStyle = pick(rand, ["dot", "open", "happy", "wink"] as const);
   const browStyle = pick(rand, ["flat", "angled", "raised"] as const);
   const mouthStyle = pick(rand, ["smile", "grin", "flat", "o"] as const);
