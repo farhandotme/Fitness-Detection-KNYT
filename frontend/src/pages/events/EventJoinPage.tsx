@@ -116,7 +116,7 @@ export function EventJoinPage() {
                   />
                 </div>
               ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-primary/10 via-card to-secondary p-6 text-center relative overflow-hidden">
+                <div className="w-full h-full flex flex-col items-center justify-center bg-linear-to-br from-primary/10 via-card to-secondary p-6 text-center relative overflow-hidden">
                   <div className="absolute inset-0 opacity-[0.07] bg-[radial-gradient(circle_at_1px_1px,white_1px,transparent_0)] bg-size-[24px_24px]" />
                   <div className="w-16 h-16 rounded-full bg-primary/20 flex items-center justify-center text-primary mb-3 shadow-[0_0_30px_rgba(var(--primary),0.3)] relative">
                     <Sparkles className="w-8 h-8" />
@@ -127,8 +127,8 @@ export function EventJoinPage() {
                   </p>
                 </div>
               )}
-              <div className="absolute inset-0 bg-gradient-to-t from-card via-card/40 to-transparent" />
-              <div className="absolute inset-0 bg-gradient-to-r from-card/80 via-transparent to-transparent" />
+              <div className="absolute inset-0 bg-linear-to-t from-card via-card/40 to-transparent" />
+              <div className="absolute inset-0 bg-linear-to-r from-card/80 via-transparent to-transparent" />
 
               {/* Enhanced Live Status Badge */}
               <div className="absolute top-5 right-5 z-10">
@@ -173,7 +173,7 @@ export function EventJoinPage() {
             {/* Content Details */}
             <div className="p-8 md:p-10 flex flex-col gap-8 relative">
               <div>
-                <h1 className="font-display text-4xl md:text-5xl font-extrabold tracking-tighter bg-clip-text text-transparent bg-gradient-to-br from-white to-white/60">
+                <h1 className="font-display text-4xl md:text-5xl font-extrabold tracking-tighter bg-clip-text text-transparent bg-linear-to-br from-white to-white/60">
                   {event.name}
                 </h1>
                 <p className="text-base md:text-lg text-muted-foreground mt-3 leading-relaxed max-w-2xl">
@@ -258,7 +258,7 @@ export function EventJoinPage() {
                   }
                   disabled={!canJoin}
                   data-testid="button-browse-rooms"
-                  className="w-full bg-primary text-primary-foreground h-16 rounded-2xl font-black text-xl uppercase tracking-[0.1em] flex items-center justify-center gap-3 hover:bg-primary/90 hover:scale-[1.02] active:scale-[0.98] transition-all shadow-[0_0_40px_rgba(var(--primary),0.4)] disabled:opacity-50 disabled:pointer-events-none disabled:shadow-none border border-primary/50"
+                  className="w-full bg-primary text-primary-foreground h-16 rounded-2xl font-black text-xl uppercase tracking-widest flex items-center justify-center gap-3 hover:bg-primary/90 hover:scale-[1.02] active:scale-[0.98] transition-all shadow-[0_0_40px_rgba(var(--primary),0.4)] disabled:opacity-50 disabled:pointer-events-none disabled:shadow-none border border-primary/50"
                 >
                   <DoorOpen className="w-6 h-6" />
                   {canJoin ? "Browse Rooms" : "Registration Closed"}
