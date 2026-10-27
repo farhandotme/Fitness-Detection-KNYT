@@ -22,6 +22,16 @@ downward dog frames — a shallow forward fold, a flat plank, or someone
 just standing there must NOT accumulate hold time, or the timer becomes
 meaningless. See the three-signal gate below.
 
+Geometry is computed in PIXEL space
+-----------------------------------
+MediaPipe returns landmarks normalized per-axis (x / width, y / height). On a
+16:9 frame one unit of x is ~1.78x shorter than one unit of y, so angles
+measured directly on those numbers are squashed: a real 71 deg hip fold reads
+as ~43 deg, which is below the "downward dog" band, and the timer never
+starts even for a textbook pose. Every angle / distance / ratio below is
+therefore measured on landmarks first converted to pixels using the real
+frame size (see `_to_px`).
+
 Camera framing
 --------------
 Downward dog is judged from a **side-on (profile) view**, same convention
@@ -140,10 +150,19 @@ ARM_LINE_BROKEN = 130.0
 ARM_LINE_RESUME = 145.0
 ARM_LINE_IDEAL = 160.0  # at/above this, no flaw
 
+# Light EMA on the three gate signals: removes frame-to-frame landmark jitter
+# without adding noticeable lag (hysteresis above handles the rest).
+SIGNAL_SMOOTH_ALPHA = 0.5
+
 # ---- Soft form notes (never pause the timer) ----
-ELBOW_STRAIGHT_MIN = 155.0  # below this = "bent_elbows" flaw
+ELBOW_STRAIGHT_MIN = 150.0  # below this = "bent_elbows" flaw (a soft elbow is normal)
 KNEE_STRAIGHT_MIN = 150.0  # below this = "bent_knees" flaw (legit beginner reg.)
-HEAD_NEUTRAL_MIN = 140.0  # below this = "head_position" flaw (craning neck up)
+# Head: in a correct pose the head hangs *below* the shoulder line, between the
+# arms. Craning up to look forward lifts the ear to / above shoulder level.
+# (The old hip-shoulder-ear angle read ~135 deg for BOTH a relaxed hanging head
+# and a craned one, so it flagged correct form.) drop = (ear.y - shoulder.y) /
+# shoulder-to-hip length, in pixels; positive = ear below the shoulder.
+HEAD_DROP_MIN = 0.0
 
 # Per-issue form_score penalty (applied per frame while holding).
 MISTAKE_PENALTY = {
@@ -168,6 +187,27 @@ BODY_SPAN_TOO_CLOSE = (
     0.9  # wrist-to-ankle span as a fraction of frame: too large = too close
 )
 BODY_SPAN_TOO_FAR = 0.3  # too small = too far away
+
+
+class _Px:
+    """A landmark converted to pixel space (x, y in pixels)."""
+
+    __slots__ = ("x", "y", "visibility")
+
+    def __init__(self, x: float, y: float, visibility: Optional[float]):
+        self.x = x
+        self.y = y
+        self.visibility = visibility
+
+
+def _to_px(lm, width: float, height: float) -> _Px:
+    """Normalized MediaPipe landmark -> pixel-space point.
+
+    Angles must be measured in an isotropic (equal-scale) space; normalized
+    coordinates are scaled differently on x and y, which distorts every angle
+    on a non-square frame.
+    """
+    return _Px(lm.x * width, lm.y * height, getattr(lm, "visibility", None))
 
 
 def _visible(points) -> bool:
@@ -205,7 +245,7 @@ def _dist(a, b) -> float:
     return math.hypot(a.x - b.x, a.y - b.y)
 
 
-def _framing_feedback(shoulder, wrist, hip, ankle) -> Optional[str]:
+def _framing_feedback(shoulder, wrist, hip, ankle, body_span: float) -> Optional[str]:
     """Coaches the user into a good spot for the camera to judge a
     downward dog from — checked every frame, independent of pose form.
 
@@ -225,7 +265,9 @@ def _framing_feedback(shoulder, wrist, hip, ankle) -> Optional[str]:
                 "body, hands to feet, fits in the shot."
             )
 
-    body_span = _dist(wrist, ankle)
+    # `body_span` = wrist-to-ankle distance measured in pixels, as a fraction
+    # of the frame width (aspect-ratio independent). The points above are the
+    # normalized landmarks, which is what the edge-clipping test needs.
     if body_span > BODY_SPAN_TOO_CLOSE:
         return "You're too close to the camera — step back until your whole body fits in frame."
     if body_span < BODY_SPAN_TOO_FAR:
@@ -265,6 +307,11 @@ class DownwardDogAnalyzer:
         self.form_scores: deque[int] = deque(maxlen=SCORE_HISTORY)
         self._last_score_sample_time: Optional[float] = None
 
+        # smoothed gate signals (None until the first valid frame)
+        self._sm_fold: Optional[float] = None
+        self._sm_arm: Optional[float] = None
+        self._sm_elev: Optional[float] = None
+
     # ---------------------------------------------------------------
     def _is_complete(self) -> bool:
         return (
@@ -287,7 +334,15 @@ class DownwardDogAnalyzer:
         return best_side if vis[best_side] >= MIN_LANDMARK_VISIBILITY else None
 
     # ---------------------------------------------------------------
-    def update(self, landmarks, timestamp_ms: int) -> dict[str, Any]:
+    def update(
+        self,
+        landmarks,
+        timestamp_ms: int,
+        frame_size: Optional[tuple[int, int]] = None,
+    ) -> dict[str, Any]:
+        """`frame_size` = (width, height) in pixels of the frame the landmarks
+        came from. It is needed to measure true angles (see module docstring);
+        if omitted the frame is treated as square (old behaviour)."""
         t = timestamp_ms / 1000.0
         if self.session_start_time is None:
             self.session_start_time = t
@@ -336,6 +391,7 @@ class DownwardDogAnalyzer:
         self.last_timestamp_s = t
 
         if landmarks is None or not _looks_like_a_person(landmarks):
+            self._reset_smoothing()
             self._register_broken_frame()
             response["feedback"] = (
                 "No person detected — get into frame, side-on to the camera."
@@ -347,6 +403,7 @@ class DownwardDogAnalyzer:
         if self.active_side is None:
             response["pose_detected"] = True
             response["low_visibility"] = True
+            self._reset_smoothing()
             self._register_broken_frame()
             response["feedback"] = (
                 "Can't see your body clearly from either side — step back "
@@ -371,16 +428,41 @@ class DownwardDogAnalyzer:
             _visible((ear,)) and ear.visibility is not None and ear.visibility > 0.3
         )
 
-        hip_fold_angle = _angle_deg(shoulder, hip, ankle)
-        arm_line_angle = _angle_deg(hip, shoulder, wrist)
-        elbow_angle = _angle_deg(shoulder, elbow, wrist)
-        knee_angle = _angle_deg(hip, knee, ankle)
-        head_angle = _angle_deg(ear, shoulder, hip) if ear_ok else None
+        # Measure everything in pixel space (isotropic) — NOT on the raw
+        # normalized coordinates, which would squash every angle on a 16:9 frame.
+        if frame_size and frame_size[0] > 0 and frame_size[1] > 0:
+            fw, fh = float(frame_size[0]), float(frame_size[1])
+        else:
+            fw = fh = 1.0
+        p_sh, p_el, p_wr, p_hip, p_kn, p_an = (
+            _to_px(shoulder, fw, fh),
+            _to_px(elbow, fw, fh),
+            _to_px(wrist, fw, fh),
+            _to_px(hip, fw, fh),
+            _to_px(knee, fw, fh),
+            _to_px(ankle, fw, fh),
+        )
+        p_ear = _to_px(ear, fw, fh)
 
-        body_scale = max(_dist(shoulder, hip) + _dist(hip, ankle), 1e-6)
-        elevation_ratio = (shoulder.y - hip.y) / body_scale
+        raw_fold = _angle_deg(p_sh, p_hip, p_an)
+        raw_arm = _angle_deg(p_hip, p_sh, p_wr)
+        elbow_angle = _angle_deg(p_sh, p_el, p_wr)
+        knee_angle = _angle_deg(p_hip, p_kn, p_an)
+        head_angle = _angle_deg(p_ear, p_sh, p_hip) if ear_ok else None
+        head_drop = (
+            (p_ear.y - p_sh.y) / max(_dist(p_sh, p_hip), 1e-6) if ear_ok else None
+        )
 
-        framing_message = _framing_feedback(shoulder, wrist, hip, ankle)
+        body_scale = max(_dist(p_sh, p_hip) + _dist(p_hip, p_an), 1e-6)
+        raw_elev = (p_sh.y - p_hip.y) / body_scale
+
+        hip_fold_angle = self._smooth("_sm_fold", raw_fold)
+        arm_line_angle = self._smooth("_sm_arm", raw_arm)
+        elevation_ratio = self._smooth("_sm_elev", raw_elev)
+
+        # wrist-to-ankle span as a fraction of frame width (pixel space)
+        body_span = _dist(p_wr, p_an) / max(fw, 1e-6) if fw > 1.0 else _dist(wrist, ankle)
+        framing_message = _framing_feedback(shoulder, wrist, hip, ankle, body_span)
 
         # ---- resolve hold-validity this frame (three-signal gate, each
         # with its own hysteresis so a single noisy frame can't flip it) ----
@@ -429,7 +511,7 @@ class DownwardDogAnalyzer:
                     "is a fine regression for now."
                 )
 
-            if head_angle is not None and head_angle < HEAD_NEUTRAL_MIN:
+            if head_drop is not None and head_drop < HEAD_DROP_MIN:
                 issues.append("head_position")
                 messages.append(
                     "Relax your neck — let your head hang between your "
@@ -478,10 +560,8 @@ class DownwardDogAnalyzer:
         # ---- feedback priority: framing > hard break > form flaws > praise ----
         feedback = framing_message
         if feedback is None and pose_broken:
-            feedback = (
-                "That's not downward dog yet — hands and feet on the "
-                "floor, hips lifted high to form an upside-down V, arms "
-                "and back in one straight line."
+            feedback = self._broken_hint(
+                hip_fold_angle, elevation_ratio, arm_line_angle
             )
         if feedback is None and messages:
             feedback = messages[0]
@@ -520,6 +600,47 @@ class DownwardDogAnalyzer:
         return response
 
     # ---------------------------------------------------------------
+    def _smooth(self, attr: str, value: float) -> float:
+        prev = getattr(self, attr)
+        new = (
+            value
+            if prev is None
+            else SIGNAL_SMOOTH_ALPHA * value + (1 - SIGNAL_SMOOTH_ALPHA) * prev
+        )
+        setattr(self, attr, new)
+        return new
+
+    def _reset_smoothing(self):
+        self._sm_fold = self._sm_arm = self._sm_elev = None
+
+    @staticmethod
+    def _broken_hint(fold: float, elevation: float, arm_line: float) -> str:
+        """Say *which* part of the pose is off instead of one generic line."""
+        if elevation < ELEVATION_RESUME:
+            return (
+                "Lift your hips — push them up and back so they are the "
+                "highest point, forming an upside-down V."
+            )
+        if fold > FOLD_RESUME_HIGH:
+            return (
+                "Fold deeper at the hips — walk your feet back and send "
+                "your hips up toward the ceiling."
+            )
+        if fold < FOLD_RESUME_LOW:
+            return (
+                "Ease out of the fold a little — lengthen your spine and "
+                "press your hands forward away from your feet."
+            )
+        if arm_line < ARM_LINE_RESUME:
+            return (
+                "Reach your arms forward and press the floor away — hands, "
+                "shoulders and hips in one long line."
+            )
+        return (
+            "That's not downward dog yet — hands and feet on the floor, "
+            "hips lifted high to form an upside-down V."
+        )
+
     def _register_broken_frame(self):
         if self.hold_active:
             self.break_count += 1
@@ -568,7 +689,10 @@ class DownwardDogSession:
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
         landmarks = self.engine.detect(frame, timestamp_ms)
-        result = self.analyzer.update(landmarks, timestamp_ms)
+        frame_h, frame_w = frame.shape[:2]
+        result = self.analyzer.update(
+            landmarks, timestamp_ms, frame_size=(frame_w, frame_h)
+        )
         result["landmarks"] = (
             PoseEngine.landmarks_to_json(landmarks) if landmarks else []
         )
