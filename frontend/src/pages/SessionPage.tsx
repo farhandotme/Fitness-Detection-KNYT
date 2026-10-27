@@ -497,9 +497,9 @@ export function SessionPage() {
     : "Waiting";
 
   return (
-    <div data-testid="live-session" className={cn("min-h-dvh max-h-dvh bg-[#10151d] text-foreground flex flex-col overflow-hidden", analyticsOpen && "fixed inset-0 z-[100] max-h-none")}>
+    <div data-testid="live-session" className={cn("min-h-dvh max-h-dvh bg-[#10151d] text-foreground flex flex-col overflow-hidden", analyticsOpen && "fixed inset-0 z-100 max-h-none")}>
       {/* ── Top Bar ─────────────────────────────────────────────────── */}
-      <header className="session-header flex items-center gap-3 px-4 py-3 border-b border-white/[.08] shrink-0 bg-[#151c25]/95 backdrop-blur-xl">
+      <header className="session-header flex items-center gap-3 px-4 py-3 border-b border-white/8 shrink-0 bg-[#151c25]/95 backdrop-blur-xl">
         <button
           onClick={handleQuit}
           data-gesture-target
