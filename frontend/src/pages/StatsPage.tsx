@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { exercises, ExerciseConfig } from "@/config/exercises";
+import {
+  exercises,
+  ExerciseConfig,
+  ExerciseCategory,
+} from "@/config/exercises";
 import { Navbar } from "@/components/Navbar";
 import { cn } from "@/lib/utils";
 
@@ -396,6 +400,476 @@ function Registry({ job }: { job: Job }) {
 }
 
 /* -------------------------------------------------------------------------- */
+/*  Overview: progress graphs computed from the real exercise config           */
+/* -------------------------------------------------------------------------- */
+
+const CATEGORY_LABELS: Record<ExerciseCategory, string> = {
+  upper_body: "Upper Body",
+  lower_body: "Lower Body",
+  core: "Core",
+  cardio: "Cardio",
+  mobility: "Mobility",
+  full_body: "Full Body",
+  Fight: "Combat",
+};
+
+const STAGE_ORDER = [
+  "dataset-prep",
+  "labeling",
+  "training",
+  "validation",
+  "deployed",
+];
+
+const OVERALL =
+  exercises.reduce((a, e) => a + clampPercent(e.completionPercentage), 0) /
+  Math.max(1, TOTAL);
+
+const SORTED_PCT = [...exercises]
+  .map((e) => clampPercent(e.completionPercentage))
+  .sort((a, b) => b - a);
+
+const HIST = Array.from({ length: 10 }, (_, b) => ({
+  label: `${b * 10}`,
+  n: SORTED_PCT.filter((p) =>
+    b === 9 ? p >= 90 : p >= b * 10 && p < (b + 1) * 10,
+  ).length,
+}));
+
+const CATEGORY_ROWS = (() => {
+  const cats = Array.from(new Set(exercises.map((e) => e.category)));
+  return cats
+    .map((cat) => {
+      const list = exercises.filter((e) => e.category === cat);
+      return {
+        cat,
+        count: list.length,
+        deployed: list.filter((e) => e.available).length,
+        avg:
+          list.reduce((a, e) => a + clampPercent(e.completionPercentage), 0) /
+          list.length,
+        stages: STAGE_ORDER.map(
+          (s) => list.filter((e) => stageFor(e) === s).length,
+        ),
+      };
+    })
+    .sort((a, b) => b.avg - a.avg);
+})();
+
+function Block({
+  title,
+  right,
+  children,
+  className,
+}: {
+  title: string;
+  right?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section
+      className={cn(
+        "flex min-h-0 flex-col overflow-hidden rounded-md border border-card-border bg-black/30",
+        className,
+      )}
+    >
+      <header className="flex shrink-0 items-center justify-between border-b border-card-border px-4 py-1.5 text-muted-foreground">
+        <span># {title}</span>
+        {right}
+      </header>
+      <div className="min-h-0 flex-1 p-4">{children}</div>
+    </section>
+  );
+}
+
+/* Endless erratic stream. This is a simulated signal for visual effect, not measured data. */
+const STREAM_LEN = 110; // points kept in the buffer
+const STREAM_VISIBLE = 80; // points visible across the chart width
+const STREAM_EVERY = 4; // ticks per new point: 4 x 200 ms = 0.8 s, so the scroll is slow
+
+type Stream = { abs: number; lastTick: number; v: number[][]; cur: number[] };
+
+const STREAM_LINES: {
+  key: string;
+  label: string;
+  className: string;
+  width: number;
+  dash?: string;
+}[] = [
+  { key: "a", label: "stream A", className: "text-accent", width: 1.8 },
+  { key: "b", label: "stream B", className: "text-primary", width: 1.8 },
+  { key: "c", label: "stream C", className: "text-foreground", width: 1.4 },
+  {
+    key: "d",
+    label: "baseline",
+    className: "text-muted-foreground",
+    width: 1.2,
+    dash: "2 3",
+  },
+];
+
+// mean-reverting random walks with occasional bursts: never repeats, never settles
+const STREAM_PARAMS: [number, number][] = [
+  [0.06, 9],
+  [0.04, 6],
+  [0.1, 13],
+  [0.02, 3.5],
+];
+
+function stepStream(s: Stream) {
+  s.cur = s.cur.map((v, k) => {
+    let n = v + (50 - v) * STREAM_PARAMS[k][0] + randn() * STREAM_PARAMS[k][1];
+    if (Math.random() < 0.04) n += rnd(-25, 25);
+    return clamp(n, 4, 96);
+  });
+  s.cur.forEach((v, k) => s.v[k].push(v));
+  s.abs += 1;
+  if (s.v[0].length > STREAM_LEN) s.v.forEach((a) => a.shift());
+}
+
+function makeStream(): Stream {
+  const s: Stream = {
+    abs: 0,
+    lastTick: -1,
+    v: [[], [], [], []],
+    cur: [50, 45, 55, 40],
+  };
+  for (let i = 0; i < STREAM_LEN; i++) stepStream(s);
+  return s;
+}
+
+function LiveStream({ stream }: { stream: Stream }) {
+  const [ref, { w, h }] = useSize<HTMLDivElement>();
+  const padL = 36;
+  const padR = 12;
+  const padT = 8;
+  const padB = 10;
+  let body: React.ReactNode = null;
+
+  if (w > 0 && h > 0) {
+    const pw = Math.max(10, w - padL - padR);
+    const ph = Math.max(10, h - padT - padB);
+    const stepPx = pw / (STREAM_VISIBLE - 1);
+    const len = stream.v[0].length;
+    const first = stream.abs - len; // absolute index of the oldest buffered point
+    const X = (abs: number) => abs * stepPx;
+    const Y = (v: number) => padT + (1 - v / 100) * ph;
+    const edgeX = padL + pw;
+    const shift = edgeX - X(stream.abs - 1);
+    const trans = `transform ${STREAM_EVERY * TICK_MS}ms linear`;
+    const vTicks: number[] = [];
+    for (let a = Math.ceil(first / 10) * 10; a < stream.abs; a += 10)
+      vTicks.push(a);
+
+    body = (
+      <svg width={w} height={h} className="block">
+        <defs>
+          <clipPath id="ov-clip">
+            <rect x={padL} y={0} width={pw} height={h} />
+          </clipPath>
+        </defs>
+
+        <g
+          className="text-muted-foreground"
+          fontSize="10"
+          fontFamily="monospace"
+        >
+          {[0, 25, 50, 75, 100].map((t) => (
+            <g key={t}>
+              <line
+                x1={padL}
+                x2={padL + pw}
+                y1={Y(t)}
+                y2={Y(t)}
+                stroke="currentColor"
+                strokeOpacity="0.16"
+                strokeDasharray="3 6"
+              />
+              <text
+                x={padL - 6}
+                y={Y(t) + 3}
+                textAnchor="end"
+                fill="currentColor"
+              >
+                {t}
+              </text>
+            </g>
+          ))}
+        </g>
+
+        <g clipPath="url(#ov-clip)">
+          <g
+            style={{
+              transform: `translate(${shift}px, 0px)`,
+              transition: trans,
+            }}
+          >
+            <g className="text-muted-foreground">
+              {vTicks.map((a) => (
+                <line
+                  key={a}
+                  x1={X(a)}
+                  x2={X(a)}
+                  y1={padT}
+                  y2={padT + ph}
+                  stroke="currentColor"
+                  strokeOpacity="0.08"
+                />
+              ))}
+            </g>
+            {[...STREAM_LINES].reverse().map((l) => {
+              const k = STREAM_LINES.findIndex((x) => x.key === l.key);
+              return (
+                <g key={l.key} className={l.className}>
+                  <polyline
+                    points={stream.v[k]
+                      .map(
+                        (v, i) =>
+                          `${X(first + i).toFixed(1)},${Y(v).toFixed(1)}`,
+                      )
+                      .join(" ")}
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={l.width}
+                    strokeDasharray={l.dash}
+                    strokeLinejoin="round"
+                  />
+                </g>
+              );
+            })}
+          </g>
+        </g>
+      </svg>
+    );
+  }
+
+  return (
+    <div className="flex h-full min-h-0 flex-col">
+      <div className="mb-1 flex shrink-0 flex-wrap gap-x-4 gap-y-0.5 text-[11px] tabular-nums">
+        {STREAM_LINES.map((l, k) => (
+          <span key={l.key} className={l.className}>
+            {l.label} {stream.cur[k].toFixed(1)}
+          </span>
+        ))}
+      </div>
+      <div ref={ref} className="min-h-0 flex-1 overflow-hidden">
+        {body}
+      </div>
+    </div>
+  );
+}
+
+function Overview({ tick }: { tick: number }) {
+  // the scanner walks the ranked models; every panel highlights what it is on
+  const idx = Math.floor(tick / 3) % Math.max(1, TOTAL);
+  const cur = exercises[idx];
+  const streamRef = useRef<Stream | null>(null);
+  if (streamRef.current === null) streamRef.current = makeStream();
+  const stream = streamRef.current;
+  const streamStep = Math.floor(tick / STREAM_EVERY);
+  if (stream.lastTick !== streamStep) {
+    stream.lastTick = streamStep;
+    stepStream(stream);
+  }
+  const curPct = clampPercent(cur.completionPercentage);
+  const curBand = Math.min(9, Math.floor(curPct / 10));
+  const curStage = STAGE_ORDER.indexOf(stageFor(cur));
+  const maxBin = Math.max(1, ...HIST.map((b) => b.n));
+  const maxStage = Math.max(1, ...CATEGORY_ROWS.flatMap((r) => r.stages));
+  const tiles: [string, string, string][] = [
+    ["models", String(TOTAL), "in registry"],
+    [
+      "deployed",
+      String(DEPLOYED),
+      `${((DEPLOYED / Math.max(1, TOTAL)) * 100).toFixed(1)}% of registry`,
+    ],
+    ["in pipeline", String(IN_PIPELINE), "dataset → validation"],
+    ["overall completion", `${OVERALL.toFixed(1)}%`, "mean across all models"],
+  ];
+
+  return (
+    <div className="grid h-full min-h-0 grid-cols-12 grid-rows-[auto_1fr_1fr] gap-3 p-3">
+      <style>{`
+        @keyframes ov-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+        @keyframes ov-fade { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes ov-flow { to { stroke-dashoffset: -20; } }
+        @keyframes ov-grow-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+        @keyframes ov-grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+      `}</style>
+      {tiles.map(([k, v, sub]) => (
+        <div
+          key={k}
+          className="col-span-3 rounded-md border border-card-border bg-black/30 px-4 py-3"
+        >
+          <div className="text-muted-foreground"># {k}</div>
+          <div className="mt-1 text-3xl font-semibold tabular-nums text-foreground">
+            {v}
+          </div>
+          <div className="text-[11px] text-muted-foreground/70">{sub}</div>
+        </div>
+      ))}
+
+      <Block
+        className="col-span-7"
+        title="live signal · simulated"
+        right={
+          <span className="text-muted-foreground/70">
+            demo stream · not measured data
+          </span>
+        }
+      >
+        <LiveStream stream={stream} />
+      </Block>
+
+      <Block
+        className="col-span-5"
+        title="distribution · models per completion band"
+        right={<span className="text-muted-foreground/70">{TOTAL} models</span>}
+      >
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex min-h-0 flex-1 items-end gap-1.5 border-b border-card-border">
+            {HIST.map((b, bi) => (
+              <div
+                key={b.label}
+                className="flex h-full flex-1 flex-col justify-end"
+              >
+                <div
+                  className={cn(
+                    "mb-0.5 text-center text-[11px] tabular-nums transition-colors duration-500",
+                    bi === curBand ? "text-primary" : "text-muted-foreground",
+                  )}
+                >
+                  {b.n || ""}
+                </div>
+                <div
+                  className={cn(
+                    "w-full rounded-t-[2px] bg-primary transition-opacity duration-500",
+                    bi === curBand ? "opacity-100" : "opacity-40",
+                  )}
+                  style={{
+                    height: `${(b.n / maxBin) * 82}%`,
+                    minHeight: b.n ? 2 : 0,
+                    transformOrigin: "bottom",
+                    animation: `ov-grow-y .8s ease-out ${bi * 70}ms both`,
+                  }}
+                />
+              </div>
+            ))}
+          </div>
+          <div className="mt-1 flex shrink-0 gap-1.5 text-[10px] text-muted-foreground">
+            {HIST.map((b) => (
+              <span key={b.label} className="flex-1 text-center">
+                {b.label}
+              </span>
+            ))}
+          </div>
+          <div className="mt-1 shrink-0 text-center text-[10px] text-muted-foreground/70">
+            completion % (10-point bands)
+          </div>
+        </div>
+      </Block>
+
+      <Block
+        className="col-span-6"
+        title="progress by category"
+        right={
+          <span className="truncate text-muted-foreground/70">
+            inspecting {slug(cur)} · #{idx + 1}/{TOTAL}
+          </span>
+        }
+      >
+        <div className="flex h-full min-h-0 flex-col justify-between">
+          {CATEGORY_ROWS.map((r, ri) => (
+            <div
+              key={r.cat}
+              className={cn(
+                "transition-opacity duration-500",
+                r.cat === cur.category ? "opacity-100" : "opacity-55",
+              )}
+            >
+              <div className="mb-1 flex justify-between">
+                <span className="text-foreground">
+                  {CATEGORY_LABELS[r.cat]}
+                </span>
+                <span className="tabular-nums text-muted-foreground">
+                  {r.deployed}/{r.count} deployed · {r.avg.toFixed(1)}%
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-secondary">
+                <div
+                  className="h-full rounded-full bg-primary"
+                  style={{
+                    width: `${Math.max(r.avg, 1)}%`,
+                    transformOrigin: "left",
+                    animation: `ov-grow-x 1s ease-out ${ri * 90}ms both`,
+                  }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </Block>
+
+      <Block
+        className="col-span-6"
+        title="category × pipeline stage · model count"
+      >
+        <div
+          className="grid h-full min-h-0 gap-1"
+          style={{
+            gridTemplateColumns: "minmax(90px,auto) repeat(5, minmax(0, 1fr))",
+            gridTemplateRows: `auto repeat(${CATEGORY_ROWS.length}, minmax(0, 1fr))`,
+          }}
+        >
+          <div />
+          {STAGE_ORDER.map((s) => (
+            <div
+              key={s}
+              className="truncate text-center text-[10px] text-muted-foreground"
+            >
+              {s}
+            </div>
+          ))}
+          {CATEGORY_ROWS.flatMap((r) => [
+            <div
+              key={`${r.cat}-l`}
+              className="flex items-center pr-2 text-muted-foreground"
+            >
+              {CATEGORY_LABELS[r.cat]}
+            </div>,
+            ...r.stages.map((n, i) => (
+              <div
+                key={`${r.cat}-${i}`}
+                className={cn(
+                  "relative flex items-center justify-center overflow-hidden rounded-sm bg-white/5 transition-shadow duration-500",
+                  r.cat === cur.category &&
+                    i === curStage &&
+                    "ring-1 ring-primary",
+                )}
+              >
+                <div
+                  className="absolute inset-0 bg-primary"
+                  style={{ opacity: n ? 0.1 + 0.6 * (n / maxStage) : 0 }}
+                />
+                <span
+                  className={cn(
+                    "relative tabular-nums",
+                    n ? "text-foreground" : "text-muted-foreground/40",
+                  )}
+                >
+                  {n}
+                </span>
+              </div>
+            )),
+          ])}
+        </div>
+      </Block>
+    </div>
+  );
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Page                                                                       */
 /* -------------------------------------------------------------------------- */
 
@@ -406,6 +880,7 @@ export function StatsPage() {
 
   const [, setFrame] = useState(0);
   const [logRef, { h: logH }] = useSize<HTMLDivElement>();
+  const [view, setView] = useState<"terminal" | "overview">("terminal");
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -441,17 +916,46 @@ export function StatsPage() {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-md border border-card-border bg-black/40 font-mono text-[13px]">
           {/* title bar */}
           <div className="flex shrink-0 items-center justify-between border-b border-card-border px-4 py-1.5 text-muted-foreground">
-            <span>
-              train.py{" "}
-              <span className="text-muted-foreground/60">— {slug(job.ex)}</span>
+            <span className="flex items-center gap-1">
+              {(
+                [
+                  ["terminal", "train.py"],
+                  ["overview", "overview"],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  onClick={() => setView(id)}
+                  className={cn(
+                    "rounded px-2.5 py-0.5 transition-colors",
+                    view === id
+                      ? "bg-white/10 text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+              <span className="ml-2 text-muted-foreground/60">
+                {view === "terminal"
+                  ? `— ${slug(job.ex)}`
+                  : "— registry progress"}
+              </span>
             </span>
             <span className="tabular-nums">
-              epoch {job.epoch}/{EPOCHS} · {fmtTime(job.epoch * 2.4)} elapsed ·{" "}
+              {view === "terminal"
+                ? `epoch ${job.epoch}/${EPOCHS} · ${fmtTime(job.epoch * 2.4)} elapsed · `
+                : ""}
               {DEPLOYED} deployed · {IN_PIPELINE} in pipeline
             </span>
           </div>
 
-          <div className="flex min-h-0 flex-1">
+          <div
+            className={cn(
+              "flex min-h-0 flex-1",
+              view !== "terminal" && "hidden",
+            )}
+          >
             {/* log stream */}
             <div className="flex min-h-0 min-w-0 flex-1 flex-col px-5 py-3">
               <div
@@ -567,6 +1071,12 @@ export function StatsPage() {
               </div>
               <Registry job={job} />
             </aside>
+          </div>
+
+          <div
+            className={cn("min-h-0 flex-1", view !== "overview" && "hidden")}
+          >
+            <Overview tick={sim.tick} />
           </div>
         </div>
       </main>
