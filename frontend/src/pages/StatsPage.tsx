@@ -6,6 +6,7 @@ import {
 } from "@/config/exercises";
 import { Navbar } from "@/components/Navbar";
 import { cn } from "@/lib/utils";
+import { CheckCircle2, Database, Gauge, Loader2 } from "lucide-react";
 
 /* -------------------------------------------------------------------------- */
 /*  Config                                                                     */
@@ -490,6 +491,38 @@ const pts: Record<string, { x: number; y: number }> = {
   r_ankle: { x: 78, y: 250 },
 };
 
+function Kpi({
+  icon,
+  label,
+  value,
+  sub,
+  className,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  value: string;
+  sub: string;
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "rounded-3xl border border-card-border bg-card/80 p-5",
+        className,
+      )}
+    >
+      <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-[.2em] text-muted-foreground">
+        {icon}
+        {label}
+      </div>
+      <div className="mt-3 font-display text-4xl font-extrabold tracking-tight">
+        {value}
+      </div>
+      <p className="mt-1 text-xs text-muted-foreground">{sub}</p>
+    </div>
+  );
+}
+
 function Block({
   title,
   right,
@@ -725,15 +758,44 @@ function Overview({ tick }: { tick: number }) {
   const curPct = clampPercent(cur.completionPercentage);
   const curBand = Math.min(9, Math.floor(curPct / 10));
   const maxBin = Math.max(1, ...HIST.map((b) => b.n));
-  const tiles: [string, string, string][] = [
-    ["models", String(TOTAL), "in registry"],
-    [
-      "deployed",
-      String(DEPLOYED),
-      `${((DEPLOYED / Math.max(1, TOTAL)) * 100).toFixed(1)}% of registry`,
-    ],
-    ["in pipeline", String(IN_PIPELINE), "dataset → validation"],
-    ["overall completion", `${OVERALL.toFixed(1)}%`, "mean across all models"],
+  // simulated pose-frame counter: starts at 2.4M, grows with the tick clock
+  const frames = 2_400_000 + Math.max(0, tick - (SUB_TICKS * 40 + 3)) * 920;
+  const tiles: {
+    icon: React.ReactNode;
+    label: string;
+    value: string;
+    sub: string;
+  }[] = [
+    {
+      icon: <Database className="h-4 w-4" />,
+      label: "Models",
+      value: String(TOTAL),
+      sub: "in registry",
+    },
+    {
+      icon: <CheckCircle2 className="h-4 w-4" />,
+      label: "Deployed",
+      value: String(DEPLOYED),
+      sub: `${((DEPLOYED / Math.max(1, TOTAL)) * 100).toFixed(1)}% of registry`,
+    },
+    {
+      icon: <Loader2 className="h-4 w-4 animate-spin" />,
+      label: "In pipeline",
+      value: String(IN_PIPELINE),
+      sub: "dataset → validation",
+    },
+    {
+      icon: <Gauge className="h-4 w-4" />,
+      label: "Overall completion",
+      value: `${OVERALL.toFixed(1)}%`,
+      sub: "mean across all models",
+    },
+    {
+      icon: <Database className="h-4 w-4" />,
+      label: "Frames processed",
+      value: frames.toLocaleString(),
+      sub: "pose frames this session",
+    },
   ];
 
   return (
@@ -745,18 +807,11 @@ function Overview({ tick }: { tick: number }) {
         @keyframes ov-grow-y { from { transform: scaleY(0); } to { transform: scaleY(1); } }
         @keyframes ov-grow-x { from { transform: scaleX(0); } to { transform: scaleX(1); } }
       `}</style>
-      {tiles.map(([k, v, sub]) => (
-        <div
-          key={k}
-          className="col-span-3 rounded-md border border-card-border bg-black/30 px-4 py-3"
-        >
-          <div className="text-muted-foreground"># {k}</div>
-          <div className="mt-1 text-3xl font-semibold tabular-nums text-foreground">
-            {v}
-          </div>
-          <div className="text-[11px] text-muted-foreground/70">{sub}</div>
-        </div>
-      ))}
+      <div className="col-span-12 grid grid-cols-5 gap-3">
+        {tiles.map((t) => (
+          <Kpi key={t.label} className="min-w-0" {...t} />
+        ))}
+      </div>
 
       <Block
         className="col-span-7"
