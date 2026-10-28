@@ -46,6 +46,10 @@ const CATEGORIES: {
 // Red mouse pointer shown over exercises that are still in progress (look only - still clickable)
 const RED_BLOCKED_CURSOR = `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><circle cx='16' cy='16' r='11' fill='none' stroke='%23ef4444' stroke-width='3.5'/><line x1='8.5' y1='23.5' x2='23.5' y2='8.5' stroke='%23ef4444' stroke-width='3.5'/></svg>") 16 16, not-allowed`;
 
+// Keeps the value safe for display and for the bar width (0-100, whole number)
+const clampPercent = (value: number) =>
+  Math.round(Math.min(100, Math.max(0, Number.isFinite(value) ? value : 0)));
+
 export function HomePage() {
   const [activeCategory, setActiveCategory] = useState<
     ExerciseCategory | "all"
@@ -197,86 +201,138 @@ export function HomePage() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredExercises.map((ex) => (
-            <Link
-              key={ex.id}
-              href={`/exercise/${ex.id}`}
-              className="group block relative"
-              style={ex.available ? undefined : { cursor: RED_BLOCKED_CURSOR }}
-            >
-              <div
-                data-testid={`card-exercise-${ex.id}`}
-                className={cn(
-                  "border rounded-3xl p-5 h-full min-h-61.25 transition-all duration-300 relative overflow-hidden flex flex-col justify-between",
-                  ex.available
-                    ? "bg-black border-card-border hover:border-primary/50 hover:-translate-y-1 hover:shadow-xl hover:shadow-primary/10"
-                    : "bg-zinc-600 grayscale opacity-60 border-red-500/60 border-dashed",
-                )}
-              >
-                <div className="absolute right-0 top-0 z-0 h-36 w-44 overflow-hidden rounded-bl-[4rem] bg-linear-to-br from-primary/15 via-accent/10 to-transparent">
-                  {ex.imageUrl ? (
-                    <img
-                      src={ex.imageUrl}
-                      alt=""
-                      className="h-full w-full object-cover opacity-45 mix-blend-multiply transition-opacity duration-300 group-hover:opacity-65"
-                    />
-                  ) : (
-                    <Activity className="absolute right-7 top-7 h-16 w-16 -rotate-12 text-primary/20 transition-transform duration-500 group-hover:rotate-0 group-hover:scale-110" />
-                  )}
-                </div>
+          {filteredExercises.map((ex) => {
+            const percent = clampPercent(ex.completionPercentage);
+            const isComplete = percent >= 100;
 
-                {/* Mode badge */}
-                {ex.available && (
-                  <div className="absolute top-4 right-4 z-10">
-                    <span
-                      className={cn(
-                        "px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md",
-                        ex.mode === "reps"
-                          ? "bg-accent/20 text-accent"
-                          : "bg-primary/20 text-primary",
-                      )}
-                    >
-                      {ex.mode}
+            return (
+              <Link
+                key={ex.id}
+                href={`/exercise/${ex.id}`}
+                className="group block relative"
+                style={
+                  ex.available ? undefined : { cursor: RED_BLOCKED_CURSOR }
+                }
+              >
+                <div
+                  data-testid={`card-exercise-${ex.id}`}
+                  className={cn(
+                    "border rounded-3xl p-5 h-full min-h-61.25 transition-all duration-300 relative overflow-hidden flex flex-col justify-between",
+                    ex.available
+                      ? "bg-black border-card-border hover:border-primary/50 hover:-translate-y-1 hover:shadow-xl hover:shadow-primary/10"
+                      : "bg-zinc-600 grayscale opacity-60 border-red-500/60 border-dashed",
+                  )}
+                >
+                  <div className="absolute right-0 top-0 z-0 h-36 w-44 overflow-hidden rounded-bl-[4rem] bg-linear-to-br from-primary/15 via-accent/10 to-transparent">
+                    {ex.imageUrl ? (
+                      <img
+                        src={ex.imageUrl}
+                        alt=""
+                        className="h-full w-full object-cover opacity-45 mix-blend-multiply transition-opacity duration-300 group-hover:opacity-65"
+                      />
+                    ) : (
+                      <Activity className="absolute right-7 top-7 h-16 w-16 -rotate-12 text-primary/20 transition-transform duration-500 group-hover:rotate-0 group-hover:scale-110" />
+                    )}
+                  </div>
+
+                  {/* Mode badge */}
+                  {ex.available && (
+                    <div className="absolute top-4 right-4 z-10">
+                      <span
+                        className={cn(
+                          "px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md",
+                          ex.mode === "reps"
+                            ? "bg-accent/20 text-accent"
+                            : "bg-primary/20 text-primary",
+                        )}
+                      >
+                        {ex.mode}
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="mb-6">
+                    <div className="w-12 h-1 rounded-full bg-accent mb-7 transition-all group-hover:w-20" />
+                    <h2 className="text-2xl font-bold tracking-tight mb-1 group-hover:text-primary transition-colors">
+                      {ex.name}
+                    </h2>
+                    <p className="text-sm text-muted-foreground line-clamp-2">
+                      {ex.tagline}
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground bg-secondary px-2.5 py-1 rounded-md">
+                      {ex.difficulty}
+                    </span>
+                    <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground bg-secondary px-2.5 py-1 rounded-md">
+                      {ex.category.replace("_", " ")}
                     </span>
                   </div>
-                )}
+                  {requiredEquipmentNames(ex.id).length > 0 && (
+                    <div
+                      data-testid={`equipment-${ex.id}`}
+                      className="mt-2 flex flex-wrap items-center gap-2"
+                    >
+                      <EquipmentChips names={requiredEquipmentNames(ex.id)} />
+                    </div>
+                  )}
 
-                <div className="mb-8">
-                  <div className="w-12 h-1 rounded-full bg-accent mb-7 transition-all group-hover:w-20" />
-                  <h2 className="text-2xl font-bold tracking-tight mb-1 group-hover:text-primary transition-colors">
-                    {ex.name}
-                  </h2>
-                  <p className="text-sm text-muted-foreground line-clamp-2">
-                    {ex.tagline}
-                  </p>
-                </div>
-                <ArrowUpRight className="absolute right-5 bottom-5 w-5 h-5 text-muted-foreground group-hover:text-primary transition-colors" />
-
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground bg-secondary px-2.5 py-1 rounded-md">
-                    {ex.difficulty}
-                  </span>
-                  <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground bg-secondary px-2.5 py-1 rounded-md">
-                    {ex.category.replace("_", " ")}
-                  </span>
-                </div>
-                {requiredEquipmentNames(ex.id).length > 0 && (
-                  <div
-                    data-testid={`equipment-${ex.id}`}
-                    className="mt-2 flex flex-wrap items-center gap-2 pr-8"
-                  >
-                    <EquipmentChips names={requiredEquipmentNames(ex.id)} />
+                  {/* Completion progress + open arrow share one footer row */}
+                  <div className="mt-4 flex items-end gap-4">
+                    <div data-testid={`progress-${ex.id}`} className="flex-1">
+                      <div className="mb-1.5 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-widest">
+                        <span
+                          className={
+                            isComplete
+                              ? "text-primary"
+                              : "text-muted-foreground"
+                          }
+                        >
+                          {isComplete ? "Ready" : "Completion"}
+                        </span>
+                        <span
+                          className={cn(
+                            "font-mono text-xs",
+                            isComplete ? "text-primary" : "text-foreground",
+                          )}
+                        >
+                          {percent}%
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label={`${ex.name} completion`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={percent}
+                        className="h-1.5 w-full overflow-hidden rounded-full bg-secondary"
+                      >
+                        <div
+                          className={cn(
+                            "h-full rounded-full transition-all duration-500",
+                            isComplete
+                              ? "bg-primary"
+                              : ex.available
+                                ? "bg-accent"
+                                : "bg-red-500",
+                          )}
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+                    </div>
+                    <ArrowUpRight className="-mb-1 h-5 w-5 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
                   </div>
+                </div>
+                {!ex.available && (
+                  <span className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-widest rounded-md bg-white text-red-500 border border-red-500/60">
+                    <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse font-bold" />
+                    Model getting Trained
+                  </span>
                 )}
-              </div>
-              {!ex.available && (
-                <span className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-widest rounded-md bg-white text-red-500 border border-red-500/60">
-                  <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse font-bold" />
-                  Model getting Trained
-                </span>
-              )}
-            </Link>
-          ))}
+              </Link>
+            );
+          })}
         </div>
       </main>
     </div>
