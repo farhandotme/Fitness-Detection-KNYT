@@ -1093,7 +1093,7 @@ export function StatsPage() {
             </div>
 
             {/* sidebar */}
-            <aside className="hidden w-[340px] shrink-0 flex-col border-l border-card-border lg:flex">
+            <aside className="hidden w-85 shrink-0 flex-col border-l border-card-border lg:flex">
               <SideBlock title="nvidia-smi">
                 <div className="space-y-0.5">
                   <div className="flex justify-between">
