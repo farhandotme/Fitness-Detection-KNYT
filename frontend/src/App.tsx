@@ -18,6 +18,7 @@ import { AdminLoginPage } from "@/pages/admin/AdminLoginPage";
 import { AdminDashboardPage } from "@/pages/admin/AdminDashboardPage";
 import { AdminEventRoomsPage } from "@/pages/admin/AdminEventRoomsPage";
 import { AdminLiveRoomPage } from "@/pages/admin/AdminLiveRoomPage";
+import StatsPage from "./pages/StatsPage";
 
 const queryClient = new QueryClient();
 
@@ -32,9 +33,18 @@ function Router() {
       <Route path="/events" component={EventsPage} />
       <Route path="/events/:eventId" component={EventJoinPage} />
       <Route path="/events/:eventId/rooms" component={RoomsLobbyPage} />
-      <Route path="/competitions/:competitionId/waiting" component={WaitingRoomPage} />
-      <Route path="/competitions/:competitionId/play" component={CompetitionPlayPage} />
-      <Route path="/competitions/:competitionId/results" component={CompetitionResultsPage} />
+      <Route
+        path="/competitions/:competitionId/waiting"
+        component={WaitingRoomPage}
+      />
+      <Route
+        path="/competitions/:competitionId/play"
+        component={CompetitionPlayPage}
+      />
+      <Route
+        path="/competitions/:competitionId/results"
+        component={CompetitionResultsPage}
+      />
 
       {/* "Nearby" now lives inline inside Events (see NearbyRoomsPanel) rather
           than as its own page - redirect old links/bookmarks instead of 404ing. */}
@@ -44,6 +54,7 @@ function Router() {
 
       {/* Admin - create/manage events. No relation to the anonymous participant flow above. */}
       <Route path="/admin/login" component={AdminLoginPage} />
+      <Route path="/stats" component={StatsPage} />
       <Route path="/admin" component={AdminDashboardPage} />
       <Route path="/admin/events/:eventId" component={AdminEventRoomsPage} />
       <Route path="/admin/rooms/:competitionId" component={AdminLiveRoomPage} />
