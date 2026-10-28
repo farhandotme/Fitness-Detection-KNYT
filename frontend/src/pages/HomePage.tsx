@@ -261,15 +261,18 @@ export function HomePage() {
                   </span>
                 </div>
                 {requiredEquipmentNames(ex.id).length > 0 && (
-                  <div data-testid={`equipment-${ex.id}`} className="mt-2 flex flex-wrap items-center gap-2 pr-8">
+                  <div
+                    data-testid={`equipment-${ex.id}`}
+                    className="mt-2 flex flex-wrap items-center gap-2 pr-8"
+                  >
                     <EquipmentChips names={requiredEquipmentNames(ex.id)} />
                   </div>
                 )}
               </div>
               {!ex.available && (
-                <span className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-black uppercase tracking-widest rounded-md bg-red-500/15 text-red-500 border border-red-500/60">
-                  <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse" />
-                  Work in progress
+                <span className="absolute top-4 right-4 z-20 flex items-center gap-1.5 px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-widest rounded-md bg-white text-red-500 border border-red-500/60">
+                  <span className="h-1.5 w-1.5 rounded-full bg-red-500 animate-pulse font-bold" />
+                  Model getting Trained
                 </span>
               )}
             </Link>
