@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   exercises,
   ExerciseConfig,
@@ -456,6 +456,40 @@ const CATEGORY_ROWS = (() => {
     .sort((a, b) => b.avg - a.avg);
 })();
 
+/* Simulated pose keypoints (display only, not measured data) */
+const KEYPOINTS = [
+  "nose",
+  "l_shoulder",
+  "r_shoulder",
+  "l_elbow",
+  "r_elbow",
+  "l_wrist",
+  "r_wrist",
+  "l_hip",
+  "r_hip",
+  "l_knee",
+  "r_knee",
+  "l_ankle",
+  "r_ankle",
+];
+
+// base positions in a 200 x 260 pose box
+const pts: Record<string, { x: number; y: number }> = {
+  nose: { x: 100, y: 28 },
+  l_shoulder: { x: 128, y: 70 },
+  r_shoulder: { x: 72, y: 70 },
+  l_elbow: { x: 146, y: 112 },
+  r_elbow: { x: 54, y: 112 },
+  l_wrist: { x: 150, y: 150 },
+  r_wrist: { x: 50, y: 150 },
+  l_hip: { x: 118, y: 150 },
+  r_hip: { x: 82, y: 150 },
+  l_knee: { x: 120, y: 200 },
+  r_knee: { x: 80, y: 200 },
+  l_ankle: { x: 122, y: 250 },
+  r_ankle: { x: 78, y: 250 },
+};
+
 function Block({
   title,
   right,
@@ -672,11 +706,25 @@ function Overview({ tick }: { tick: number }) {
     stream.lastTick = streamStep;
     stepStream(stream);
   }
+  // keypoints refresh slowly: 10 ticks x 200 ms = 2 s
+  const kpStep = Math.floor(tick / 10);
+  const kp = useMemo(
+    () => ({
+      ms: rnd(10.8, 13.2),
+      rows: KEYPOINTS.map((k) => ({
+        k,
+        x: pts[k].x / 200 + randn() * 0.002,
+        y: pts[k].y / 260 + randn() * 0.002,
+        z: randn() * 0.05,
+        v: rnd(0.9, 0.999),
+      })),
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kpStep],
+  );
   const curPct = clampPercent(cur.completionPercentage);
   const curBand = Math.min(9, Math.floor(curPct / 10));
-  const curStage = STAGE_ORDER.indexOf(stageFor(cur));
   const maxBin = Math.max(1, ...HIST.map((b) => b.n));
-  const maxStage = Math.max(1, ...CATEGORY_ROWS.flatMap((r) => r.stages));
   const tiles: [string, string, string][] = [
     ["models", String(TOTAL), "in registry"],
     [
@@ -813,55 +861,38 @@ function Overview({ tick }: { tick: number }) {
 
       <Block
         className="col-span-6"
-        title="category × pipeline stage · model count"
+        title="raw keypoints · normalised"
+        right={
+          <span className="font-mono text-[10px] text-muted-foreground">
+            {kp.ms.toFixed(1)} ms/frame
+          </span>
+        }
       >
-        <div
-          className="grid h-full min-h-0 gap-1"
-          style={{
-            gridTemplateColumns: "minmax(90px,auto) repeat(5, minmax(0, 1fr))",
-            gridTemplateRows: `auto repeat(${CATEGORY_ROWS.length}, minmax(0, 1fr))`,
-          }}
-        >
-          <div />
-          {STAGE_ORDER.map((s) => (
+        <div className="grid grid-cols-[1.5fr_1fr_1fr_1fr_.8fr] gap-x-2 font-mono text-[10px] leading-[1.35]">
+          {["name", "x", "y", "z", "vis"].map((h) => (
             <div
-              key={s}
-              className="truncate text-center text-[10px] text-muted-foreground"
+              key={h}
+              className="text-[9px] uppercase tracking-widest text-muted-foreground"
             >
-              {s}
+              {h}
             </div>
           ))}
-          {CATEGORY_ROWS.flatMap((r) => [
-            <div
-              key={`${r.cat}-l`}
-              className="flex items-center pr-2 text-muted-foreground"
-            >
-              {CATEGORY_LABELS[r.cat]}
+          {kp.rows.flatMap((r) => [
+            <div key={`${r.k}-n`} className="truncate text-foreground">
+              {r.k}
             </div>,
-            ...r.stages.map((n, i) => (
-              <div
-                key={`${r.cat}-${i}`}
-                className={cn(
-                  "relative flex items-center justify-center overflow-hidden rounded-sm bg-white/5 transition-shadow duration-500",
-                  r.cat === cur.category &&
-                    i === curStage &&
-                    "ring-1 ring-primary",
-                )}
-              >
-                <div
-                  className="absolute inset-0 bg-primary"
-                  style={{ opacity: n ? 0.1 + 0.6 * (n / maxStage) : 0 }}
-                />
-                <span
-                  className={cn(
-                    "relative tabular-nums",
-                    n ? "text-foreground" : "text-muted-foreground/40",
-                  )}
-                >
-                  {n}
-                </span>
-              </div>
-            )),
+            <div key={`${r.k}-x`} className="text-primary">
+              {r.x.toFixed(4)}
+            </div>,
+            <div key={`${r.k}-y`} className="text-primary">
+              {r.y.toFixed(4)}
+            </div>,
+            <div key={`${r.k}-z`} className="text-muted-foreground">
+              {r.z.toFixed(3)}
+            </div>,
+            <div key={`${r.k}-v`} className="text-accent">
+              {r.v.toFixed(2)}
+            </div>,
           ])}
         </div>
       </Block>
