@@ -1,691 +1,851 @@
+"""Bilateral lateral raise analysis with an optional MediaPipe world-landmark input."""
+
 import math
 from collections import deque
+from dataclasses import dataclass, field
+from statistics import median
 from typing import Any, Optional
 
 from src.engines.poseEngine import (
-    LEFT_ELBOW,
-    LEFT_HIP,
-    LEFT_SHOULDER,
-    LEFT_WRIST,
-    NOSE,
+    LEFT_ANKLE, LEFT_ELBOW, LEFT_HIP, LEFT_KNEE, LEFT_SHOULDER, LEFT_WRIST, NOSE,
+    RIGHT_ANKLE, RIGHT_ELBOW, RIGHT_HIP, RIGHT_KNEE, RIGHT_SHOULDER, RIGHT_WRIST,
     PoseEngine,
-    RIGHT_ELBOW,
-    RIGHT_HIP,
-    RIGHT_SHOULDER,
-    RIGHT_WRIST,
 )
 
-MIN_LANDMARK_VISIBILITY = 0.4
-CORE_LANDMARKS = (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP)
-MAX_LANDMARK_HOLD_FRAMES = 4
-STABILIZED_LANDMARK_INDICES = (
-    LEFT_SHOULDER,
-    RIGHT_SHOULDER,
-    LEFT_ELBOW,
-    RIGHT_ELBOW,
-    LEFT_WRIST,
-    RIGHT_WRIST,
-    LEFT_HIP,
-    RIGHT_HIP,
-    NOSE,
-)
+Vector = tuple[float, float, float]
+LEFT = (LEFT_SHOULDER, LEFT_ELBOW, LEFT_WRIST)
+RIGHT = (RIGHT_SHOULDER, RIGHT_ELBOW, RIGHT_WRIST)
+TORSO = (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP)
+REQUIRED = (*LEFT, *RIGHT, LEFT_HIP, RIGHT_HIP)
+LEGS = ((LEFT_HIP, LEFT_KNEE, LEFT_ANKLE), (RIGHT_HIP, RIGHT_KNEE, RIGHT_ANKLE))
+LOWER_BODY = (LEFT_KNEE, LEFT_ANKLE, RIGHT_KNEE, RIGHT_ANKLE)
+IMAGE_UP = (0., -1., 0.)
 
-REST_ANGLE = 35.0
-RAISE_ANGLE = 85.0
 
-# Lift score 60 == ~65 degrees of arm abduction. Arms that are roughly level with the
-# shoulders (the correct end position) read ~65-95 degrees on camera, so this is low
-# enough that a proper shoulder-height rep always registers as "reached the top".
-LIFT_RAISED_THRESH = 60.0
-LIFT_GROUNDED_THRESH = 24.0
+@dataclass(frozen=True)
+class LateralRaiseConfig:
+    """Initial tuning values. Angles are in degrees and durations in seconds."""
 
-# --- SHOULDER-HEIGHT RULE ---
-# Reaching shoulder height = good. Going ABOVE shoulder height = flaw.
-# An arm level with the shoulder is ~90 degrees from the torso; allow a tolerance
-# for tracking noise before calling it "above the shoulder".
-SHOULDER_HEIGHT_MAX_ANGLE = 104.0
-# Second, independent check: wrist clearly higher than the shoulder, measured in
-# torso lengths (0.0 == wrist exactly at shoulder level).
-WRIST_ABOVE_SHOULDER_RATIO = 0.18
-# The overshoot must persist this long so one jittery frame can't flag a good rep.
-OVERRAISE_MIN_SECONDS = 0.12
-MIN_ANGLE_DELTA = 18.0
-MIN_REP_DURATION = 0.25
-MAX_REP_DURATION = 6.0
-CALIBRATION_FRAMES: int = 15
+    min_confidence: float = 0.55
+    frame_margin: float = 0.025
+    min_torso_height: float = 0.10
+    max_torso_height: float = 0.62
+    min_projected_shoulder_ratio: float = 0.42  # Shoulder width / torso length.
+    max_camera_roll: float = 19.0
+    max_camera_yaw: float = 40.0
+    max_neutral_torso_lean: float = 28.0
+    min_standing_knee_angle: float = 140.0
+    min_thigh_down_component: float = 0.68
+    stance_knee_change: float = 24.0
+    stance_ankle_shift: float = 0.22  # In initial projected torso lengths.
+    stance_coverage: float = 0.8  # Fraction of observed working range.
+    calibration_seconds: float = 0.40
+    calibration_angle_span: float = 8.0
+    calibration_position_span: float = 0.025  # Fraction of frame height.
+    baseline_shift: float = 0.14  # Fraction of frame height.
+    rest_angle: float = 24.0
+    start_angle: float = 31.0
+    onset_delta: float = 7.0  # Departure from calibrated rest before confirming a rep.
+    min_peak: float = 79.0
+    high_angle: float = 105.0
+    work_angle: float = 48.0
+    direction_hysteresis: float = 8.0
+    min_peak_seconds: float = 0.075
+    bottom_seconds: float = 0.09
+    max_frame_gap: float = 0.24
+    max_frame_hip_shift: float = 0.45  # Torso lengths between adjacent samples.
+    smoothing_seconds: float = 0.065
+    max_attempt_seconds: float = 30.0  # Abandon long pauses, including incomplete lowering.
+    fault_seconds: float = 0.12
+    wrong_plane_seconds: float = 0.20
+    plane_tolerance: float = 42.0
+    wrong_plane_angle: float = 60.0
+    min_lateral_component: float = 0.50  # Outward / upper-arm length at elevation.
+    elbow_min: float = 127.0
+    elbow_change: float = 36.0
+    torso_deviation: float = 14.0
+    torso_rotation: float = 24.0
+    hip_shift: float = 0.22  # Projected torso lengths from the neutral starting point.
+    arm_gap: float = 19.0
+    shrug_ratio: float = 0.15  # Nose-to-shoulder gap change / torso length.
+    fast_raise: float = 0.55
+    fast_lower: float = 0.50
+    max_motion_speed: float = 260.0  # Degrees per second after smoothing.
+    max_motion_acceleration: float = 1800.0  # Degrees per second squared after smoothing.
+    feedback_hold: float = 0.35
 
-PARTIAL_REP_MARGIN = 12.0
-PARTIAL_REP_MIN_RISE = 16.0
-PARTIAL_REP_BOUNCE = 7.0
 
-# Secondary form checks. Loosened so normal landmark jitter and the natural
-# shoulder movement while lifting don't flag clean reps.
-TORSO_LEAN_DELTA_DEG = 20.0
-SHRUG_DELTA_RATIO = 0.20
-ASYMMETRY_DEG = 28.0
+def sub(a: Vector, b: Vector) -> Vector:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
 
-ELBOW_BEND_MIN_DEG = 120.0  # Only flag clearly bent arms (a slight bend is fine)
-MIN_LATERAL_WRIST_SPREAD = (
-    1.6  # Wrists must be 1.6x wider than shoulders (blocks front raise)
-)
-WORK_ZONE_LIFT_THRESH = 40.0  # Only judge elbow bend/lockout and wrist path once the
-# arm is meaningfully elevated. Below this, the arm is still near the rest position,
-# where it naturally hangs fully straight — that isn't a "locked elbow" mistake, it's
-# just the bottom of the rep, so it must not be counted against the lift.
 
-PACE_SLOW_RPM = 15.0
-PACE_FAST_RPM = 55.0
+def dot(a: Vector, b: Vector) -> float:
+    return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]
 
-MISTAKE_PENALTY = {
-    "raised_above_shoulder": 30,
-    "poor_posture": 15,
-    "shrugging": 15,
-    "elbows_too_bent": 10,
-    "asymmetric_raise": 15,
+
+def scale(v: Vector, ratio: float) -> Vector:
+    return (v[0]*ratio, v[1]*ratio, v[2]*ratio)
+
+
+def midpoint(a: Vector, b: Vector) -> Vector:
+    return ((a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2)
+
+
+def cross(a: Vector, b: Vector) -> Vector:
+    return (a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0])
+
+
+def norm(v: Vector) -> float:
+    return math.hypot(*v)
+
+
+def unit(v: Vector) -> Optional[Vector]:
+    length = norm(v)
+    return scale(v, 1/length) if length > 1e-6 else None
+
+
+def angle(a: Vector, b: Vector) -> float:
+    return math.degrees(math.atan2(norm(cross(a, b)), dot(a, b)))
+
+
+def confidence(point) -> float:
+    has_field = getattr(point, "HasField", None)
+    values = [
+        value for name in ("visibility", "presence")
+        if (value := getattr(point, name, None)) is not None
+        and (has_field is None or has_field(name))
+    ]
+    return min(values) if values and all(math.isfinite(v) and 0 <= v <= 1 for v in values) else 0.
+
+
+def read_point(landmarks, index: int, dimensions: int, aspect: float):
+    if landmarks is None or index >= len(landmarks):
+        return None, 0.0
+    point = landmarks[index]
+    xyz = (getattr(point, "x", None), getattr(point, "y", None),
+           getattr(point, "z", None) if dimensions == 3 else 0.)
+    if any(value is None or not math.isfinite(value) for value in xyz):
+        return None, 0.0
+    return (xyz[0] * aspect, xyz[1], xyz[2]), confidence(point)
+
+
+def signed_angle(a: float, b: float) -> float:
+    return math.degrees(math.atan2(a, b))
+
+
+@dataclass(frozen=True)
+class Arm:
+    elevation: float
+    abduction: float
+    flexion: Optional[float]
+    plane: Optional[float]
+    outward: float
+    elbow: float
+
+
+@dataclass(frozen=True)
+class Stance:
+    knees: tuple[float, float]
+    thigh_down: tuple[float, float]
+    ankles: tuple[Vector, Vector]
+
+
+def measure_stance(points, image) -> Optional[Stance]:
+    if any(points.get(i) is None or image.get(i) is None for i in LOWER_BODY):
+        return None
+    knees, thighs = [], []
+    for hip, knee, ankle in LEGS:
+        thigh = unit(sub(points[knee], points[hip]))
+        shin = unit(sub(points[ankle], points[knee]))
+        if thigh is None or shin is None:
+            return None
+        knees.append(angle(scale(thigh, -1), shin))
+        thighs.append(-dot(thigh, IMAGE_UP))
+    return Stance(tuple(knees), tuple(thighs), (image[LEFT_ANKLE], image[RIGHT_ANKLE]))
+
+
+@dataclass(frozen=True)
+class Measurement:
+    left: Arm
+    right: Arm
+    up: Vector
+    across: Vector
+    hip: Vector
+    torso: float
+    shrug: Optional[float]
+    mode: str
+    stance: Optional[Stance]
+
+    @property
+    def bilateral(self) -> float:
+        return min(self.left.elevation, self.right.elevation)
+
+    @property
+    def highest(self) -> float:
+        return max(self.left.elevation, self.right.elevation)
+
+
+def measure(points, image, mode, mirrored=False) -> Optional[Measurement]:
+    shoulders = midpoint(points[LEFT_SHOULDER], points[RIGHT_SHOULDER])
+    hips = midpoint(points[LEFT_HIP], points[RIGHT_HIP])
+    up = unit(sub(shoulders, hips))
+    shoulder_axis = sub(points[LEFT_SHOULDER], points[RIGHT_SHOULDER])
+    if up is None:
+        return None
+    across = unit(sub(shoulder_axis, scale(up, dot(shoulder_axis, up))))
+    if across is None:
+        return None
+    forward = scale(cross(up, across), 1.0 if mirrored else -1.0)
+    arms = []
+    for (shoulder, elbow, wrist), sign in ((LEFT, 1), (RIGHT, -1)):
+        upper = unit(sub(points[elbow], points[shoulder]))
+        fore = unit(sub(points[wrist], points[elbow]))
+        if upper is None or fore is None:
+            return None
+        outward = sign * dot(upper, across)
+        depth = dot(upper, forward)
+        down = -dot(upper, up)
+        elevation = angle(upper, scale(up, -1))
+        arms.append(Arm(
+            elevation, signed_angle(outward, down),
+            signed_angle(depth, down) if mode == "world_3d" else None,
+            signed_angle(depth, outward) if mode == "world_3d" else None,
+            outward, angle(scale(upper, -1), fore),
+        ))
+    image_hip = midpoint(image[LEFT_HIP], image[RIGHT_HIP])
+    image_shoulder = midpoint(image[LEFT_SHOULDER], image[RIGHT_SHOULDER])
+    torso = norm(sub(image_shoulder, image_hip))
+    nose = image.get(NOSE)
+    shrug = None
+    if nose is not None and torso > 1e-6:
+        image_up = scale(sub(image_shoulder, image_hip), 1/torso)
+        shrug = dot(sub(nose, image_shoulder), image_up) / torso
+    return Measurement(*arms, up, across, image_hip, torso, shrug, mode,
+                       measure_stance(points, image))
+
+
+@dataclass
+class Evidence:
+    streak: float = 0.0
+    total: float = 0.0
+    peak: float = 0.0
+    run_peak: float = 0.
+    active: bool = False
+
+    def observe(self, severity: float, dt: float, persistence: float) -> None:
+        if severity <= 0:
+            self.streak = self.run_peak = 0.
+            self.active = False
+            return
+        if not self.active:
+            self.active = True
+            self.run_peak = severity
+            return
+        previous = self.streak
+        self.streak += dt
+        self.run_peak = max(self.run_peak, severity)
+        if self.streak >= persistence:
+            self.total += dt if previous >= persistence else self.streak
+            self.peak = max(self.peak, self.run_peak)
+
+
+@dataclass
+class Attempt:
+    start: float
+    rest: Optional[float]
+    hip: Vector
+    torso: float
+    mode: str
+    peak: float = 0.
+    bilateral_peak: float = 0.
+    peak_at: Optional[float] = None
+    top_time: float = 0.
+    reached_top: bool = False
+    lower_at: Optional[float] = None
+    bottom_at: Optional[float] = None
+    peak_speed: float = 0.
+    peak_acceleration: float = 0.
+    work_time: float = 0.
+    stance_time: float = 0.
+    elbow_min: float = 180.
+    elbow_max: float = 0.
+    faults: dict[str, Evidence] = field(default_factory=dict)
+
+
+# Weight caps group correlated observations. Extra candidate rules do not
+# independently reduce a score for the same underlying movement deviation.
+FAULTS = {
+    "raised_above_shoulder": ("range", 25, "Stop around shoulder height."),
+    "poor_posture": ("posture", 15, "Keep your torso steady."),
+    "unstable_stance": ("posture", 15, "Keep your feet planted and avoid dipping your knees."),
+    "shrugging": ("posture", 15, "Keep your shoulders relaxed."),
+    "elbows_too_bent": ("elbow", 10, "Keep a slight bend in your elbows."),
+    "changing_elbow_angle": ("elbow", 10, "Keep your elbow bend consistent."),
+    "asymmetric_raise": ("symmetry", 10, "Raise both arms evenly."),
+    "off_plane": ("plane", 20, "Lift your arms out to the sides."),
+    "fast_raising": ("control", 15, "Raise your arms with control."),
+    "fast_lowering": ("control", 15, "Lower your arms with control."),
+    "abrupt_movement": ("control", 15, "Keep the movement smooth."),
 }
-
-SCORE_HISTORY = 10
-RPM_WINDOW = 6
-
-FRAME_EDGE_MARGIN = 0.03
-TORSO_SPAN_TOO_CLOSE = 0.60
-TORSO_SPAN_TOO_FAR = 0.10
-CENTER_X_TOLERANCE = 0.28
-
-
-def _looks_like_a_person(landmarks) -> bool:
-    visible_core = sum(
-        1
-        for i in CORE_LANDMARKS
-        if landmarks[i].visibility is not None and landmarks[i].visibility > 0.6
-    )
-    return visible_core >= 3
-
-
-class _Point:
-    __slots__ = ("x", "y", "visibility")
-
-    def __init__(self, x: float, y: float, visibility: Optional[float] = None):
-        self.x = x
-        self.y = y
-        self.visibility = visibility
-
-
-def _midpoint(a, b) -> _Point:
-    return _Point((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
-
-
-def _dist(a, b) -> float:
-    return math.hypot(a.x - b.x, a.y - b.y)
-
-
-def _clip(v: float, lo: float = 0.0, hi: float = 1.0) -> float:
-    return max(lo, min(hi, v))
-
-
-def _lift_score(angle: float) -> float:
-    return 100.0 * _clip((angle - REST_ANGLE) / (RAISE_ANGLE - REST_ANGLE))
-
-
-def _visible(points) -> bool:
-    for p in points:
-        if p is None:
-            return False
-        v = getattr(p, "visibility", None)
-        if v is not None and v < MIN_LANDMARK_VISIBILITY:
-            return False
-    return True
-
-
-def _angle_deg(a, b, c) -> float:
-    ang = math.degrees(
-        math.atan2(c.y - b.y, c.x - b.x) - math.atan2(a.y - b.y, a.x - b.x)
-    )
-    ang = abs(ang)
-    return 360 - ang if ang > 180 else ang
-
-
-def _framing_feedback(l_shoulder, r_shoulder, l_hip, r_hip) -> Optional[str]:
-    mid_shoulder = _midpoint(l_shoulder, r_shoulder)
-    mid_hip = _midpoint(l_hip, r_hip)
-    for p in (l_shoulder, r_shoulder, l_hip, r_hip):
-        if (
-            p.x < FRAME_EDGE_MARGIN
-            or p.x > 1 - FRAME_EDGE_MARGIN
-            or p.y < FRAME_EDGE_MARGIN
-        ):
-            return (
-                "You're partly out of frame — center yourself with space on both sides."
-            )
-    torso_span = abs(mid_hip.y - mid_shoulder.y)
-    if torso_span > TORSO_SPAN_TOO_CLOSE:
-        return "You're too close to the camera — step back so your arms fit fully out to the sides in frame."
-    if torso_span < TORSO_SPAN_TOO_FAR:
-        return (
-            "You're too far from the camera — move a bit closer for accurate tracking."
-        )
-    if abs(mid_hip.x - 0.5) > CENTER_X_TOLERANCE:
-        return f"Move to the center of frame — you're too far to the {'left' if mid_hip.x < 0.5 else 'right'}."
-    return None
 
 
 class LateralRaiseAnalyzer:
-    def __init__(self, target_reps: Optional[int] = None):
+    def __init__(self, target_reps: Optional[int] = None, *,
+                 config: Optional[LateralRaiseConfig] = None):
+        self.config = config or LateralRaiseConfig()
         self.target_reps = target_reps
-        self.stage = "down"
-        self.rep_count = 0
-        self.good_reps = 0
-        self.flawed_reps = 0
-        self.rejected_reps = 0
+        self.rep_count = self.good_reps = self.flawed_reps = self.rejected_reps = 0
         self.partial_rep_count = 0
-        self.smoothed_lift: Optional[float] = None
-        self.last_smoothed_lift: Optional[float] = None
-        self.last_timestamp_s: Optional[float] = None
-        self.lift_smooth_alpha = 0.35
-        self.form_smooth_alpha = 0.3  # smooths lean/shrug/asymmetry to filter jitter
-        self._smoothed_torso_lean: Optional[float] = None
-        self._smoothed_shrug_gap: Optional[float] = None
-        self._smoothed_arm_gap: Optional[float] = None
-        self._smoothed_left_elbow: Optional[float] = None
-        self._smoothed_right_elbow: Optional[float] = None
-        self._smoothed_lateral_spread: Optional[float] = None
-        self._landmark_cache: dict[int, tuple] = {}
-        self.rep_start_time: Optional[float] = None
-        self._lift_acc = 0.0
-        self.session_start_time: Optional[float] = None
-        self._attempt_peak_lift: Optional[float] = None
-        self._attempt_flagged = False
-        self._calib_lean_samples: list[float] = []
-        self._calib_shrug_samples: list[float] = []
+        self.outcome_counts = dict.fromkeys(
+            ("GOOD", "FLAWED", "PARTIAL", "WRONG_EXERCISE", "INVALID_TRACKING", "INTERRUPTED"), 0
+        )
+        self.stage = "down"
+        self.phase = "WAITING_FOR_POSE"
         self.calibrated = False
-        self._baseline_torso_lean = 0.0
-        self._baseline_shrug_gap = 0.0
-        self._current_rep_issues: set[str] = set()
-        self._rep_max_torso_lean_delta = 0.0
-        self._rep_max_shrug_delta = 0.0
-        self._rep_min_elbow_angle = 180.0
-        self._rep_max_elbow_angle = 0.0
-        self._rep_max_asymmetry = 0.0
-        self._rep_min_lateral_spread = float("inf")
-        self._smoothed_left_angle: Optional[float] = None
-        self._smoothed_right_angle: Optional[float] = None
-        self._rep_overraise_time = 0.0
-        self._rep_peak_angle = 0.0
-        self.form_scores: deque = deque(maxlen=SCORE_HISTORY)
-        self._rep_complete_times: deque = deque(maxlen=RPM_WINDOW)
+        self.form_scores = deque(maxlen=10)
+        self.completed_at = deque(maxlen=6)
+        self.last_timestamp_ms = self.started_ms = None
+        self.last_pose_time = self.neutral_since = self.last_bottom = None
+        self.last_measurement = self.onset = None
+        self.calibration = deque(maxlen=120)
+        self.baseline = None
+        self.base_shrug = None
+        self.attempt = None
+        self.filtered = None
+        self.velocity = self.last_acceleration = 0.
+        self.feedback = None
+        self.feedback_at = 0.
+        self.last_pose_detected = False
 
     def _is_complete(self) -> bool:
         return self.target_reps is not None and self.rep_count >= self.target_reps
 
-    def _stabilize(self, landmarks, indices) -> dict:
-        out = {}
-        for i in indices:
-            lm = landmarks[i]
-            vis = getattr(lm, "visibility", None)
-            if vis is not None and vis < MIN_LANDMARK_VISIBILITY:
-                cached = self._landmark_cache.get(i)
-                if cached is not None and cached[1] < MAX_LANDMARK_HOLD_FRAMES:
-                    out[i] = cached[0]
-                    self._landmark_cache[i] = (cached[0], cached[1] + 1)
-                    continue
-            point = _Point(lm.x, lm.y, vis)
-            out[i] = point
-            self._landmark_cache[i] = (point, 0)
-        return out
+    def _summary(self):
+        rpm = None
+        if len(self.completed_at) >= 2:
+            rpm = 60 * (len(self.completed_at)-1) / (self.completed_at[-1]-self.completed_at[0])
+        return dict(
+            stage=self.stage, phase=self.phase, rep_count=self.rep_count,
+            good_reps=self.good_reps, flawed_reps=self.flawed_reps,
+            rejected_reps=self.rejected_reps, partial_rep_count=self.partial_rep_count,
+            target_reps=self.target_reps, session_complete=self._is_complete(),
+            calibrated=self.calibrated, ready=self.phase in ("READY", "RAISING", "PEAK", "LOWERING"),
+            avg_form_score=round(sum(self.form_scores)/len(self.form_scores), 1) if self.form_scores else None,
+            reps_per_minute=round(rpm, 1) if rpm is not None else None,
+            pace_classification=None if rpm is None else "slow" if rpm < 15 else "fast" if rpm > 55 else "steady",
+            outcome_counts=self.outcome_counts.copy(),
+        )
 
-    def _finish_calibration(self):
-        if self._calib_lean_samples:
-            self._baseline_torso_lean = sum(self._calib_lean_samples) / len(
-                self._calib_lean_samples
-            )
-        if self._calib_shrug_samples:
-            self._baseline_shrug_gap = sum(self._calib_shrug_samples) / len(
-                self._calib_shrug_samples
-            )
+    def _response(self) -> dict[str, Any]:
+        elapsed = (self.last_timestamp_ms - self.started_ms)/1000 if self.started_ms is not None else 0.
+        return dict(
+            pose_detected=False, left_abduction_angle=None, right_abduction_angle=None,
+            angle=None, lift=None, smoothed_lift=None, rep_completed=False,
+            rep_duration=None, rep_classification=None, rep_form_quality=None,
+            posture_ok=True, posture_issues=[], posture_messages=[], framing_ok=True,
+            framing_message=None, form_score=None, feedback=None, low_visibility=False,
+            elapsed_time=round(elapsed, 2), attempt_outcome=None, attempt_metrics=None,
+            tracking_confidence=None, left_arm_confidence=None, right_arm_confidence=None,
+            torso_confidence=None, tracking_issue=None, measurement_mode=None,
+            left_elbow_angle=None, right_elbow_angle=None, left_flexion_angle=None,
+            right_flexion_angle=None, left_movement_plane=None, right_movement_plane=None,
+            angle_velocity=None, angle_acceleration=None, smoothed_angle=None,
+            lower_body_visible=False, lower_body_assessed=False,
+            rep_lower_body_assessed=None, left_knee_angle=None, right_knee_angle=None,
+            **self._summary(),
+        )
+
+    def _end(self, outcome, response):
+        attempt = self.attempt
+        self.outcome_counts[outcome] += 1
+        response["attempt_outcome"] = outcome
+        if outcome == "PARTIAL":
+            self.partial_rep_count += 1
+        elif outcome not in ("GOOD", "FLAWED"):
+            self.rejected_reps += 1
+        self.attempt = None
+        self.stage = "down"
+        return attempt
+
+    def _tracking_problem(self, response, reason, message):
+        if self.attempt is not None:
+            self._end("INVALID_TRACKING", response)
+        self.phase = "TRACKING_LOST" if self.calibrated else (
+            "WAITING_FOR_POSE" if reason == "no_pose" else "VALIDATING_POSITION"
+        )
+        self.filtered = self.neutral_since = self.last_pose_time = self.last_bottom = None
+        self.last_measurement = self.onset = None
+        self.calibration.clear()
+        self.velocity = self.last_acceleration = 0.
+        self.feedback = None
+        response.update(feedback=message, tracking_issue=reason)
+        response.update(self._summary())
+        return response
+
+    def _sample(self, landmarks, world, aspect, mirrored, response):
+        c = self.config
+        image = {}
+        scores = {}
+        for i in (*REQUIRED, *LOWER_BODY, NOSE):
+            image[i], scores[i] = read_point(landmarks, i, 2, aspect)
+        left, right = (min(scores[i] for i in arm) for arm in (LEFT, RIGHT))
+        torso = min(scores[i] for i in TORSO)
+        response.update(
+            tracking_confidence=round(min(left, right, torso), 3),
+            left_arm_confidence=round(left, 3), right_arm_confidence=round(right, 3),
+            torso_confidence=round(torso, 3),
+            pose_detected=sum(scores[i] >= c.min_confidence for i in TORSO) >= 3,
+        )
+        if not response["pose_detected"]:
+            return None, "no_pose", "Step into frame with both arms visible."
+        if min(left, right, torso) < c.min_confidence:
+            response["low_visibility"] = True
+            return None, "low_visibility", "Keep both arms, shoulders and hips visible."
+        if scores[NOSE] < c.min_confidence:
+            image[NOSE] = None
+        for i in LOWER_BODY:
+            point = image[i]
+            if (point is None or scores[i] < c.min_confidence
+                    or not (c.frame_margin <= point[0]/aspect <= 1-c.frame_margin
+                            and c.frame_margin <= point[1] <= 1-c.frame_margin)):
+                image[i] = None
+        response["lower_body_visible"] = all(image[i] is not None for i in LOWER_BODY)
+        shoulder = midpoint(image[LEFT_SHOULDER], image[RIGHT_SHOULDER])
+        hip = midpoint(image[LEFT_HIP], image[RIGHT_HIP])
+        span = norm(sub(shoulder, hip))
+        if any(not (c.frame_margin <= image[i][0]/aspect <= 1-c.frame_margin and
+                    c.frame_margin <= image[i][1] <= 1-c.frame_margin) for i in REQUIRED):
+            return None, "framing", "Step back and keep both arms and hips inside the frame."
+        if span < c.min_torso_height:
+            return None, "framing", "Move closer so your joints are visible."
+        if span > c.max_torso_height:
+            return None, "framing", "Step back so your arms fit in frame."
+        axis = sub(image[LEFT_SHOULDER], image[RIGHT_SHOULDER])
+        if abs(axis[0]) / span < c.min_projected_shoulder_ratio:
+            return None, "view", "Face the camera with both shoulders visible."
+        if self.baseline is None and abs(signed_angle(axis[1], abs(axis[0]))) > c.max_camera_roll:
+            return None, "view", "Level the camera before starting."
+        if world is not None:
+            candidate = {}
+            for i in REQUIRED:
+                point, quality = read_point(world, i, 3, 1.)
+                if point is None or quality < c.min_confidence:
+                    break
+                candidate[i] = point
+            if len(candidate) == len(REQUIRED):
+                axis_3d = sub(candidate[LEFT_SHOULDER], candidate[RIGHT_SHOULDER])
+                if abs(signed_angle(axis_3d[2], abs(axis_3d[0]))) > c.max_camera_yaw:
+                    return None, "view", "Face the camera with both shoulders visible."
+                for i in LOWER_BODY:
+                    point, quality = read_point(world, i, 3, 1.)
+                    if quality >= c.min_confidence:
+                        candidate[i] = point
+                sample = measure(candidate, image, "world_3d", mirrored)
+                if sample is not None:
+                    return sample, None, None
+        sample = measure(image, image, "projected_2d")
+        return (sample, None, None) if sample else (
+            None, "geometry", "Hold still so the camera can track your joints."
+        )
+
+    def _neutral_posture_ok(self, m):
+        c = self.config
+        if angle(m.up, IMAGE_UP) > c.max_neutral_torso_lean:
+            return False
+        return m.stance is None or (
+            min(m.stance.knees) >= c.min_standing_knee_angle
+            and min(m.stance.thigh_down) >= c.min_thigh_down_component
+        )
+
+    def _calibrate(self, t, m, dt):
+        c = self.config
+        if self.calibrated and m.highest <= c.rest_angle:
+            stance_became_visible = self.baseline.stance is None and m.stance is not None
+            if (self.baseline.mode != m.mode or stance_became_visible
+                    or norm(sub(self.baseline.hip, m.hip)) > c.baseline_shift):
+                self.calibrated = False
+                self.neutral_since = self.onset = None
+                self.calibration.clear()
+        if self.calibrated:
+            return
+        self.phase = "CALIBRATING"
+        if m.highest > c.rest_angle or not self._neutral_posture_ok(m):
+            self.calibration.clear()
+            return
+        if self.calibration:
+            first = self.calibration[0][1]
+            if abs(first.highest-m.highest) > c.calibration_angle_span or (
+                norm(sub(first.hip, m.hip)) > c.calibration_position_span
+            ) or first.mode != m.mode or (first.stance is None) != (m.stance is None) or dt == 0:
+                self.calibration.clear()
+        self.calibration.append((t, m))
+        if len(self.calibration) < 3 or t - self.calibration[0][0] < c.calibration_seconds:
+            return
+        middle = sorted((sample for _, sample in self.calibration), key=lambda sample: sample.highest)
+        self.baseline = middle[len(middle)//2]
+        gaps = [sample.shrug for sample in middle if sample.shrug is not None]
+        self.base_shrug = median(gaps) if gaps else None
         self.calibrated = True
+        self.phase = "READY"
+        self.neutral_since = self.last_bottom = t
+        self.onset = None
+        self.calibration.clear()
 
-    @staticmethod
-    def _avg(d: deque) -> Optional[float]:
-        return round(sum(d) / len(d), 1) if d else None
-
-    def _classify_tempo(self, duration: Optional[float]) -> Optional[str]:
-        if duration is None:
-            return None
-        if duration < 0.5:
-            return "fast"
-        if duration < 1.3:
-            return "good"
-        if duration < 2.5:
-            return "slow"
-        return "too_slow"
-
-    def _classify_pace(self, rpm: Optional[float]) -> Optional[str]:
-        if rpm is None:
-            return None
-        if rpm < PACE_SLOW_RPM:
-            return "slow"
-        if rpm > PACE_FAST_RPM:
-            return "fast"
-        return "steady"
-
-    def update(self, landmarks, timestamp_ms: int) -> dict[str, Any]:
-        t = timestamp_ms / 1000.0
-        if self.session_start_time is None:
-            self.session_start_time = t
-        elapsed = max(0.0, t - self.session_start_time)
-
-        response: dict[str, Any] = {
-            "pose_detected": False,
-            "left_abduction_angle": None,
-            "right_abduction_angle": None,
-            "angle": None,
-            "lift": None,
-            "smoothed_lift": None,
-            "stage": self.stage,
-            "rep_count": self.rep_count,
-            "good_reps": self.good_reps,
-            "flawed_reps": self.flawed_reps,
-            "rejected_reps": self.rejected_reps,
-            "partial_rep_count": self.partial_rep_count,
-            "target_reps": self.target_reps,
-            "session_complete": self._is_complete(),
-            "rep_completed": False,
-            "rep_duration": None,
-            "rep_classification": None,
-            "rep_form_quality": None,
-            "calibrated": self.calibrated,
-            "posture_ok": True,
-            "posture_issues": [],
-            "posture_messages": [],
-            "framing_ok": True,
-            "framing_message": None,
-            "form_score": None,
-            "avg_form_score": self._avg(self.form_scores),
-            "reps_per_minute": None,
-            "pace_classification": None,
-            "feedback": None,
-            "low_visibility": False,
-            "elapsed_time": round(elapsed, 2),
+    def _evidence(self, a, m, dt, raise_speed, acceleration):
+        c = self.config
+        active = m.highest >= c.work_angle
+        a.work_time += dt if active else 0.
+        a.elbow_min = min(a.elbow_min, m.left.elbow, m.right.elbow) if active else a.elbow_min
+        a.elbow_max = max(a.elbow_max, m.left.elbow, m.right.elbow) if active else a.elbow_max
+        elevated = [arm for arm in (m.left, m.right) if arm.elevation >= c.work_angle]
+        off_plane = max((abs(arm.plane) for arm in elevated if arm.plane is not None), default=0.)
+        torso_deviation = angle(self.baseline.up, m.up)
+        rotation = angle(self.baseline.across, m.across) if m.mode == "world_3d" else 0.
+        hip_shift = norm(sub(a.hip, m.hip)) / max(a.torso, 1e-6)
+        shrug = self.base_shrug-m.shrug if self.base_shrug is not None and m.shrug is not None else 0.
+        arm_gap = abs(m.left.elevation-m.right.elevation)
+        neutral_gap = abs(self.baseline.left.elevation-self.baseline.right.elevation)
+        bend = min((arm.elbow for arm in elevated), default=180.)
+        stance_severity = 0.
+        baseline_stance = self.baseline.stance
+        if active and baseline_stance is not None and m.stance is not None:
+            a.stance_time += dt
+            bend_change = max(old-new for old, new in zip(baseline_stance.knees, m.stance.knees))
+            foot_shift = max(norm(sub(old, new)) for old, new in
+                             zip(baseline_stance.ankles, m.stance.ankles)) / max(a.torso, 1e-6)
+            stance_severity = max((bend_change-c.stance_knee_change)/32,
+                                  (foot_shift-c.stance_ankle_shift)/0.32)
+        values = {
+            "unstable_stance": stance_severity,
+            "raised_above_shoulder": (m.highest-c.high_angle)/22,
+            "poor_posture": max((torso_deviation-c.torso_deviation)/20,
+                                (rotation-c.torso_rotation)/35, (hip_shift-c.hip_shift)/0.35),
+            "shrugging": (shrug-c.shrug_ratio)/0.3,
+            "elbows_too_bent": (c.elbow_min-bend)/60,
+            "changing_elbow_angle": (a.elbow_max-a.elbow_min-c.elbow_change)/65,
+            "asymmetric_raise": (arm_gap-neutral_gap-c.arm_gap)/45,
+            "off_plane": (off_plane-c.plane_tolerance)/45,
+            "abrupt_movement": max((abs(raise_speed)-c.max_motion_speed)/180,
+                                   (abs(acceleration)-c.max_motion_acceleration)/2200),
         }
-
-        if landmarks is None or not _looks_like_a_person(landmarks):
-            response["feedback"] = "No person detected — step into frame."
-            return response
-
-        stable = self._stabilize(landmarks, STABILIZED_LANDMARK_INDICES)
-        l_shoulder, r_shoulder = stable[LEFT_SHOULDER], stable[RIGHT_SHOULDER]
-        l_elbow, r_elbow = stable[LEFT_ELBOW], stable[RIGHT_ELBOW]
-        l_wrist, r_wrist = stable[LEFT_WRIST], stable[RIGHT_WRIST]
-        l_hip, r_hip = stable[LEFT_HIP], stable[RIGHT_HIP]
-        nose = stable[NOSE]
-
-        if not _visible((l_shoulder, l_elbow, l_wrist, l_hip)) and not _visible(
-            (r_shoulder, r_elbow, r_wrist, r_hip)
-        ):
-            response.update(
-                {
-                    "pose_detected": True,
-                    "low_visibility": True,
-                    "feedback": "Can't see your arms clearly.",
-                }
-            )
-            return response
-        if not _visible((l_shoulder, r_shoulder, l_hip, r_hip)):
-            response.update(
-                {
-                    "pose_detected": True,
-                    "low_visibility": True,
-                    "feedback": "Can't see your torso clearly.",
-                }
-            )
-            return response
-
-        response["pose_detected"] = True
-
-        shoulder_dist = max(_dist(l_shoulder, r_shoulder), 1e-6)
-        wrist_dist = _dist(l_wrist, r_wrist)
-        raw_lateral_spread_ratio = wrist_dist / shoulder_dist
-        # Wrists are the fastest-moving, noisiest-to-track landmarks in the whole
-        # skeleton, so this ratio jitters frame to frame even when your actual path
-        # is dead straight out to the sides. Smooth it, or "front raise vs lateral
-        # raise" ends up decided by tracking noise instead of your real movement.
-        a0 = self.form_smooth_alpha
-        self._smoothed_lateral_spread = (
-            raw_lateral_spread_ratio
-            if self._smoothed_lateral_spread is None
-            else a0 * raw_lateral_spread_ratio
-            + (1 - a0) * self._smoothed_lateral_spread
+        for key, value in values.items():
+            a.faults.setdefault(key, Evidence()).observe(value if active else 0., dt, c.fault_seconds)
+        pathway = [arm for arm in elevated if arm.elevation <= 135]
+        unrealistic_plane = any(
+            arm.outward < c.min_lateral_component
+            or (arm.plane is not None and abs(arm.plane) > c.wrong_plane_angle)
+            for arm in pathway
         )
-        lateral_spread_ratio = self._smoothed_lateral_spread
+        for key, condition in (("wrong_plane", unrealistic_plane), ("row_or_press", bend < 100)):
+            a.faults.setdefault(key, Evidence()).observe(
+                float(active and condition), dt, c.wrong_plane_seconds
+            )
 
-        mid_shoulder = _midpoint(l_shoulder, r_shoulder)
-        mid_hip = _midpoint(l_hip, r_hip)
-        torso_length = max(_dist(mid_shoulder, mid_hip), 1e-6)
-
-        framing_message = _framing_feedback(l_shoulder, r_shoulder, l_hip, r_hip)
-        response["framing_ok"] = framing_message is None
-        response["framing_message"] = framing_message
-
-        left_angle = _angle_deg(l_hip, l_shoulder, l_elbow)
-        right_angle = _angle_deg(r_hip, r_shoulder, r_elbow)
-        raw_angle = (left_angle + right_angle) / 2.0
+    def _finish(self, t, response):
+        c = self.config
+        a = self.attempt
+        bottom = a.bottom_at
+        raised = a.peak_at-a.start
+        lowered = bottom-a.lower_at if a.lower_at is not None else None
+        hold = max(0., a.lower_at-a.peak_at) if a.lower_at is not None else None
+        response["rep_lower_body_assessed"] = a.work_time > 0 and a.stance_time >= c.stance_coverage*a.work_time
+        response["attempt_metrics"] = dict(
+            start_s=round(a.start, 3), end_s=round(bottom, 3),
+            range_of_motion_deg=round(a.peak, 1), bilateral_peak_deg=round(a.bilateral_peak, 1),
+            raise_seconds=round(raised, 3), peak_hold_seconds=round(hold, 3) if hold is not None else None,
+            lower_seconds=round(lowered, 3) if lowered is not None else None,
+            rest_seconds=round(a.rest, 3) if a.rest is not None else None,
+            peak_speed_deg_s=round(a.peak_speed, 1),
+            peak_acceleration_deg_s2=round(a.peak_acceleration, 1),
+        )
+        motion_reference = max(c.wrong_plane_seconds, a.work_time * 0.45)
+        if any(a.faults.get(key, Evidence()).total >= motion_reference
+               for key in ("wrong_plane", "row_or_press")):
+            self._end("WRONG_EXERCISE", response)
+            return "Lift your arms outward with a slight bend in your elbows."
+        if not a.reached_top:
+            self._end("PARTIAL", response)
+            return "Raise both arms slightly higher before lowering."
+        penalties = {}
+        issues = {}
+        for key, (group, weight, message) in FAULTS.items():
+            fault = a.faults.get(key)
+            if fault is not None and fault.total:
+                impact = min(1., 0.25 + fault.peak * 0.45 + fault.total / max(a.work_time, 0.1) * 0.35)
+                issues[key] = message
+                penalties[group] = max(penalties.get(group, 0.), weight*impact)
+        for duration, minimum, key in ((raised, c.fast_raise, "fast_raising"),
+                                       (lowered, c.fast_lower, "fast_lowering")):
+            if duration is not None and duration < minimum:
+                issues[key] = FAULTS[key][2]
+                penalties["control"] = max(penalties.get("control", 0.), 15*(1-duration/minimum))
+        score = round(max(0., 100-sum(penalties.values())))
+        self._end("FLAWED" if issues else "GOOD", response)
+        self.rep_count += 1
+        self.flawed_reps += bool(issues)
+        self.good_reps += not issues
+        self.completed_at.append(t)
+        # A projected view cannot cover the movement-plane portion of the score.
+        full_score = score if a.mode == "world_3d" else None
+        if full_score is not None:
+            self.form_scores.append(full_score)
+        duration = bottom-a.start
+        tempo = "fast" if duration < 1.3 else "good" if duration <= 5 else "slow" if duration <= 9 else "too_slow"
         response.update(
-            {
-                "left_abduction_angle": round(left_angle, 1),
-                "right_abduction_angle": round(right_angle, 1),
-                "angle": round(raw_angle, 1),
-            }
+            rep_completed=True, rep_duration=round(duration, 2), rep_classification=tempo,
+            rep_form_quality="needs_improvement" if issues else "good", form_score=full_score,
+            posture_ok=not issues, posture_issues=list(issues), posture_messages=list(issues.values()),
         )
-        arm_gap = abs(left_angle - right_angle)
+        return next(iter(issues.values()), "Rep counted.")
 
-        # Per-arm smoothed abduction angle + wrist height above the shoulder line.
-        # Together these answer one question: "is the arm ABOVE shoulder height?"
-        self._smoothed_left_angle = (
-            left_angle
-            if self._smoothed_left_angle is None
-            else a0 * left_angle + (1 - a0) * self._smoothed_left_angle
-        )
-        self._smoothed_right_angle = (
-            right_angle
-            if self._smoothed_right_angle is None
-            else a0 * right_angle + (1 - a0) * self._smoothed_right_angle
-        )
-        peak_arm_angle = max(self._smoothed_left_angle, self._smoothed_right_angle)
-        torso_len_for_rise = max(
-            _dist(_midpoint(l_shoulder, r_shoulder), _midpoint(l_hip, r_hip)), 1e-6
-        )
-        wrist_rise = max(
-            (l_shoulder.y - l_wrist.y) / torso_len_for_rise,
-            (r_shoulder.y - r_wrist.y) / torso_len_for_rise,
-        )
-        above_shoulder_now = (
-            peak_arm_angle > SHOULDER_HEIGHT_MAX_ANGLE
-            or wrist_rise > WRIST_ABOVE_SHOULDER_RATIO
-        )
-        dt = (
-            max(0.0, t - self.last_timestamp_s)
-            if self.last_timestamp_s is not None
-            else 0.0
-        )
-        self.last_timestamp_s = t
-
-        raw_lift = _lift_score(raw_angle)
-        self.smoothed_lift = (
-            raw_lift
-            if self.smoothed_lift is None
-            else (
-                self.lift_smooth_alpha * raw_lift
-                + (1 - self.lift_smooth_alpha) * self.smoothed_lift
-            )
-        )
-
-        left_elbow_angle = _angle_deg(l_shoulder, l_elbow, l_wrist)
-        right_elbow_angle = _angle_deg(r_shoulder, r_elbow, r_wrist)
-        # Same reasoning as the wrist spread ratio above: elbow/wrist landmarks are
-        # noisy, and elbow angle is what decides "too bent" vs "locked straight".
-        # Smooth each arm's angle over time so a single jittery frame can't flip
-        # the verdict on an otherwise identical rep.
-        self._smoothed_left_elbow = (
-            left_elbow_angle
-            if self._smoothed_left_elbow is None
-            else a0 * left_elbow_angle + (1 - a0) * self._smoothed_left_elbow
-        )
-        self._smoothed_right_elbow = (
-            right_elbow_angle
-            if self._smoothed_right_elbow is None
-            else a0 * right_elbow_angle + (1 - a0) * self._smoothed_right_elbow
-        )
-        min_elbow_angle = min(self._smoothed_left_elbow, self._smoothed_right_elbow)
-        max_elbow_angle = max(self._smoothed_left_elbow, self._smoothed_right_elbow)
-
-        vertical_ref = _Point(mid_hip.x, mid_hip.y - 1.0)
-        torso_lean = _angle_deg(vertical_ref, mid_hip, mid_shoulder)
-        shrug_gap = (
-            (mid_shoulder.y - nose.y) / torso_length if _visible((nose,)) else None
-        )
-
-        # Smooth these before they feed any threshold check. Raw per-frame pose
-        # landmarks jitter a few pixels frame to frame, which — for these three
-        # signals in particular — translates into several degrees of noise. Since
-        # each rep is judged on its single worst frame, unsmoothed noise alone
-        # would trip a flaw on nearly every rep regardless of actual form.
-        a = a0
-        self._smoothed_torso_lean = (
-            torso_lean
-            if self._smoothed_torso_lean is None
-            else a * torso_lean + (1 - a) * self._smoothed_torso_lean
-        )
-        if shrug_gap is not None:
-            self._smoothed_shrug_gap = (
-                shrug_gap
-                if self._smoothed_shrug_gap is None
-                else a * shrug_gap + (1 - a) * self._smoothed_shrug_gap
-            )
-        self._smoothed_arm_gap = (
-            arm_gap
-            if self._smoothed_arm_gap is None
-            else a * arm_gap + (1 - a) * self._smoothed_arm_gap
-        )
-
-        if self.stage == "down" and not self.calibrated:
-            self._calib_lean_samples.append(torso_lean)
-            if shrug_gap is not None:
-                self._calib_shrug_samples.append(shrug_gap)
-            if len(self._calib_lean_samples) >= CALIBRATION_FRAMES:
-                self._finish_calibration()
-
-        lean_delta = (
-            abs(self._smoothed_torso_lean - self._baseline_torso_lean)
-            if self.calibrated
-            else 0.0
-        )
-        shrug_delta = (
-            (self._baseline_shrug_gap - self._smoothed_shrug_gap)
-            if self.calibrated and self._smoothed_shrug_gap is not None
-            else 0.0
-        )
-        rep_completed = False
-
-        if self.stage == "down":
-            if self.smoothed_lift >= LIFT_RAISED_THRESH:
-                self.stage = "up"
-                self.rep_start_time = t
-                self._lift_acc = 0.0
-                self._current_rep_issues = set()
-                self._rep_max_torso_lean_delta = lean_delta
-                self._rep_max_shrug_delta = shrug_delta
-                self._rep_min_elbow_angle = min_elbow_angle
-                self._rep_max_elbow_angle = max_elbow_angle
-                self._rep_max_asymmetry = self._smoothed_arm_gap
-                # This frame is already past LIFT_RAISED_THRESH (> WORK_ZONE_LIFT_THRESH),
-                # so it's a valid first sample of the working range.
-                self._rep_min_lateral_spread = lateral_spread_ratio
-                self._rep_overraise_time = dt if above_shoulder_now else 0.0
-                self._rep_peak_angle = peak_arm_angle
-                if above_shoulder_now:
-                    response["feedback"] = (
-                        "Too high — stop at shoulder height, then lower."
-                    )
-                elif lateral_spread_ratio < MIN_LATERAL_WRIST_SPREAD:
-                    # Real-time heads-up only. The rep isn't blocked here — it's
-                    # judged on the *whole* working range at completion below, so a
-                    # single noisy frame can't wrongly let a front raise through.
-                    response["feedback"] = (
-                        "That looks like a front raise — lift OUT to your sides."
-                    )
+    def _advance(self, t, dt, m, response):
+        c = self.config
+        left, right, velocity, acceleration = self._filter(m, dt)
+        high, both = max(left, right), min(left, right)
+        resting = m.highest <= c.rest_angle and high <= c.rest_angle
+        if resting and self.neutral_since is None:
+            self.neutral_since = t
+        elif not resting and self.phase != "READY":
+            self.neutral_since = None
+        if self.attempt is None:
+            if resting and not self._neutral_posture_ok(m):
+                self.phase, self.neutral_since, self.onset = "VALIDATING_POSITION", None, None
+                return "Stand upright with your feet planted before starting."
+            if self.phase != "READY" and resting and t-self.neutral_since >= c.bottom_seconds:
+                self.phase = "READY"
+                self.last_bottom = t
+            if self.phase == "READY" and self.neutral_since is not None:
+                onset_angle = min(c.start_angle, self.baseline.highest+c.onset_delta)
+                if high < onset_angle:
+                    self.onset = None
+                elif velocity > 0 and self.onset is None:
+                    self.onset = t
+            if self.onset is not None and high >= c.start_angle and velocity > 0:
+                rest = self.onset-self.last_bottom if self.last_bottom is not None else None
+                self.attempt = Attempt(self.onset, rest, self.baseline.hip, m.torso, m.mode)
+                self.phase, self.stage = "RAISING", "up"
+                self.neutral_since = self.onset = None
+            else:
+                return "Raise both arms out to shoulder height." if self.phase == "READY" else (
+                    "Lower both arms to the starting position."
+                )
+        a = self.attempt
+        if t-a.start >= c.max_attempt_seconds:
+            self._end("INTERRUPTED", response)
+            self.phase, self.neutral_since = "VALIDATING_POSITION", None
+            return "Return to the starting position after the pause."
+        if high > a.peak:
+            a.peak = high
+            if not a.reached_top:
+                a.peak_at = t
+        a.bilateral_peak = max(a.bilateral_peak, both)
+        a.peak_speed = max(a.peak_speed, abs(velocity))
+        a.peak_acceleration = max(a.peak_acceleration, abs(acceleration))
+        self._evidence(a, m, dt, velocity, acceleration)
+        if both >= c.min_peak and m.bilateral >= c.min_peak:
+            if a.top_time == 0 and not a.reached_top:
+                a.peak_at = t
+            a.top_time += dt
+            if a.top_time >= c.min_peak_seconds and not a.reached_top:
+                a.reached_top = True
+                self.phase = "PEAK"
         else:
-            # Only judge posture, shrug, elbow bend/lockout, wrist path, and
-            # left/right symmetry while the arm is meaningfully elevated. Near the
-            # bottom of the movement the arm is supposed to hang straight and one
-            # side naturally starts/finishes a beat before the other — that's the
-            # rest/transition position, not a form mistake.
-            if self.smoothed_lift >= WORK_ZONE_LIFT_THRESH:
-                self._rep_max_torso_lean_delta = max(
-                    self._rep_max_torso_lean_delta, lean_delta
-                )
-                self._rep_max_shrug_delta = max(self._rep_max_shrug_delta, shrug_delta)
-                self._rep_min_elbow_angle = min(
-                    self._rep_min_elbow_angle, min_elbow_angle
-                )
-                self._rep_max_elbow_angle = max(
-                    self._rep_max_elbow_angle, max_elbow_angle
-                )
-                self._rep_min_lateral_spread = min(
-                    self._rep_min_lateral_spread, lateral_spread_ratio
-                )
-                self._rep_max_asymmetry = max(
-                    self._rep_max_asymmetry, self._smoothed_arm_gap
-                )
-                self._rep_peak_angle = max(self._rep_peak_angle, peak_arm_angle)
+            a.top_time = 0.
+        if a.peak-high >= c.direction_hysteresis and velocity < 0 and a.lower_at is None:
+            a.lower_at = t
+            self.phase = "LOWERING"
+        if (self.phase == "LOWERING" and velocity > 0 and high >= c.work_angle
+                and a.peak-high >= c.direction_hysteresis):
+            self._end("PARTIAL", response)
+            self.phase, self.neutral_since = "VALIDATING_POSITION", None
+            return "Lower both arms fully before starting the next rep."
+        if resting:
+            if a.bottom_at is None:
+                a.bottom_at = t
+            if t-a.bottom_at >= c.bottom_seconds:
+                message = self._finish(t, response)
+                self.last_bottom = a.bottom_at
+                self.phase = "SESSION_COMPLETE" if self._is_complete() else "READY"
+                return message
+        else:
+            a.bottom_at = None
+        for key, message in (("wrong_plane", "Lift your arms out to the sides."),
+                             ("row_or_press", "Keep a slight bend in your elbows.")):
+            if a.faults[key].streak >= c.wrong_plane_seconds:
+                return message
+        for key, (_, _, message) in FAULTS.items():
+            fault = a.faults.get(key)
+            if fault is not None and fault.streak >= c.fault_seconds:
+                return message
+        return {
+            "RAISING": "Raise both arms out to shoulder height.",
+            "PEAK": "Lower both arms with control.",
+            "LOWERING": "Return to the starting position.",
+        }[self.phase]
 
-            # Time spent above shoulder height during this rep (any point of the
-            # movement, so it can't be dodged by only checking the working zone).
-            if above_shoulder_now:
-                self._rep_overraise_time += dt
-                response["feedback"] = "Too high — stop at shoulder height, then lower."
-            elif self.smoothed_lift >= LIFT_RAISED_THRESH:
-                response["feedback"] = "Shoulder height — now lower down."
+    def _filter(self, m, dt):
+        alpha = -math.expm1(-dt / self.config.smoothing_seconds) if dt else 1.
+        raw = (m.left.elevation, m.right.elevation)
+        previous = self.filtered or raw
+        self.filtered = tuple(old+alpha*(value-old) for old, value in zip(previous, raw))
+        velocity = (max(self.filtered)-max(previous))/dt if dt else 0.
+        acceleration = (velocity-self.velocity)/dt if dt else 0.
+        self.velocity = velocity
+        self.last_acceleration = acceleration
+        return (*self.filtered, velocity, acceleration)
 
-            if self.last_smoothed_lift is not None:
-                self._lift_acc += abs(self.smoothed_lift - self.last_smoothed_lift)
-            if self.smoothed_lift <= LIFT_GROUNDED_THRESH:
-                self.stage = "down"
-                rep_completed = True
+    def accepts_timestamp(self, timestamp_ms) -> bool:
+        return (
+            isinstance(timestamp_ms, (int, float)) and math.isfinite(timestamp_ms)
+            and timestamp_ms >= 0
+            and (self.last_timestamp_ms is None or timestamp_ms > self.last_timestamp_ms)
+        )
 
-        response["lift"] = round(raw_lift, 1)
-        response["smoothed_lift"] = round(self.smoothed_lift, 1)
-
-        rep_duration = rep_class = rep_form_quality = form_score = None
-        feedback = response.get("feedback") or framing_message
-
-        if rep_completed:
-            rep_duration = (t - self.rep_start_time) if self.rep_start_time else None
-            valid = (
-                rep_duration is not None
-                and MIN_REP_DURATION <= rep_duration <= MAX_REP_DURATION
-                and self._lift_acc >= MIN_ANGLE_DELTA
+    def update(self, landmarks, timestamp_ms: int, *, world_landmarks=None,
+               frame_size=None, mirrored: bool = False, held: bool = False) -> dict[str, Any]:
+        response = self._response()
+        if not self.accepts_timestamp(timestamp_ms):
+            response.update(feedback=self.feedback, tracking_issue="stale_timestamp",
+                            pose_detected=self.last_pose_detected)
+            return response
+        if self.started_ms is None:
+            self.started_ms = timestamp_ms
+        self.last_timestamp_ms = timestamp_ms
+        response["elapsed_time"] = round((timestamp_ms-self.started_ms)/1000, 2)
+        if self._is_complete():
+            self.phase = "SESSION_COMPLETE"
+            response.update(self._summary(), feedback="Target repetitions complete.",
+                            pose_detected=self.last_pose_detected)
+            return response
+        if held:
+            self.last_pose_detected = False
+            response["low_visibility"] = True
+            return self._tracking_problem(response, "held_frame", "Tracking lost. Keep both arms visible and lower them to restart.")
+        if hasattr(landmarks, "pose_landmarks"):
+            result = landmarks
+            if len(result.pose_landmarks) > 1:
+                return self._tracking_problem(response, "multiple_people", "Keep one person in frame.")
+            landmarks = result.pose_landmarks[0] if result.pose_landmarks else None
+            worlds = getattr(result, "pose_world_landmarks", None)
+            world_landmarks = worlds[0] if worlds and world_landmarks is None else world_landmarks
+        aspect = 1.
+        if frame_size is not None:
+            width, height = frame_size
+            if not (math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0):
+                return self._tracking_problem(response, "frame_size", "Waiting for a valid camera frame.")
+            aspect = width/height
+        m, reason, message = self._sample(landmarks, world_landmarks, aspect, mirrored, response)
+        self.last_pose_detected = response["pose_detected"]
+        if m is None:
+            if reason in ("framing", "view"):
+                response.update(framing_ok=False, framing_message=message)
+            return self._tracking_problem(response, reason, message)
+        t = timestamp_ms / 1000
+        dt = t-self.last_pose_time if self.last_pose_time is not None else 0.
+        if dt > self.config.max_frame_gap:
+            return self._tracking_problem(response, "frame_gap", "Tracking lost. Lower both arms to restart.")
+        if self.attempt is not None and m.mode != self.attempt.mode:
+            return self._tracking_problem(response, "geometry_change", "Tracking changed. Lower both arms to restart.")
+        if self.last_measurement is not None and (
+            norm(sub(m.hip, self.last_measurement.hip)) >
+            self.config.max_frame_hip_shift * self.last_measurement.torso
+        ):
+            return self._tracking_problem(response, "landmark_jump", "Hold still, then lower both arms to restart.")
+        self.last_pose_time = t
+        self.last_measurement = m
+        if self.attempt is None:
+            self._calibrate(t, m, dt)
+        if not self.calibrated:
+            message = "Lower both arms to your sides." if m.highest > self.config.rest_angle else (
+                "Stand still with both arms at your sides."
             )
-            # Judged over the whole working range (not just the entry frame), so a
-            # rep only passes if the wrists stayed out to the sides throughout —
-            # not merely at the instant it crossed the "raised" threshold.
-            is_front_raise = (
-                valid and self._rep_min_lateral_spread < MIN_LATERAL_WRIST_SPREAD
-            )
+            if m.highest <= self.config.rest_angle and not self._neutral_posture_ok(m):
+                message = "Stand upright with your feet planted before starting."
+            self._filter(m, dt)
+        elif m.mode != self.baseline.mode:
+            return self._tracking_problem(response, "geometry_change", "Lower both arms to recalibrate.")
+        else:
+            message = self._advance(t, dt, m, response)
+        if (self.feedback is None or response["attempt_outcome"] is not None
+                or t-self.feedback_at >= self.config.feedback_hold) and message != self.feedback:
+            self.feedback, self.feedback_at = message, t
+        raw = (m.left.elevation + m.right.elevation)/2
+        smoothed = sum(self.filtered)/2
 
-            if is_front_raise:
-                valid = False
-                self.rejected_reps += 1
-                feedback = (
-                    "That was a front raise, not a lateral raise — raise the "
-                    "weights out to your sides, not forward. Not counted."
-                )
+        def lift(value):
+            span = self.config.min_peak-self.config.rest_angle
+            return round(100 * min(1., max(0., (value-self.config.rest_angle)/span)), 1)
 
-            if valid:
-                self.rep_count += 1
-                rep_class = self._classify_tempo(rep_duration)
+        def rounded(value):
+            return round(value, 1) if value is not None else None
 
-                if self._rep_overraise_time >= OVERRAISE_MIN_SECONDS:
-                    self._current_rep_issues.add("raised_above_shoulder")
-                if self._rep_max_torso_lean_delta > TORSO_LEAN_DELTA_DEG:
-                    self._current_rep_issues.add("poor_posture")
-                if self._rep_max_shrug_delta > SHRUG_DELTA_RATIO:
-                    self._current_rep_issues.add("shrugging")
-                if self._rep_min_elbow_angle < ELBOW_BEND_MIN_DEG:
-                    self._current_rep_issues.add("elbows_too_bent")
-                if self._rep_max_asymmetry > ASYMMETRY_DEG:
-                    self._current_rep_issues.add("asymmetric_raise")
-
-                form_score = 100
-                for issue in self._current_rep_issues:
-                    form_score -= MISTAKE_PENALTY.get(issue, 10)
-                self.form_scores.append(max(0, form_score))
-                self._rep_complete_times.append(t)
-
-                issue_messages = {
-                    "raised_above_shoulder": "You went above shoulder height — stop when your arms are level with your shoulders.",
-                    "poor_posture": "Keep your torso still.",
-                    "shrugging": "Keep your shoulders down.",
-                    "elbows_too_bent": "Don't bend elbows too much.",
-                    "asymmetric_raise": "Raise both arms evenly.",
-                }
-                messages = [issue_messages[i] for i in sorted(self._current_rep_issues)]
-
-                if self._current_rep_issues:
-                    rep_form_quality = "needs_improvement"
-                    self.flawed_reps += 1
-                    feedback = (
-                        f"Rep {self.rep_count} counted, but watch form: "
-                        + " ".join(messages)
-                    )
-                else:
-                    rep_form_quality = "good"
-                    self.good_reps += 1
-                    feedback = f"Clean lateral raise — {rep_class} tempo."
-
-                response.update(
-                    {
-                        "posture_ok": not self._current_rep_issues,
-                        "posture_issues": sorted(self._current_rep_issues),
-                        "posture_messages": messages,
-                    }
-                )
-            self.rep_start_time = None
-            self._lift_acc = 0.0
-            self._rep_overraise_time = 0.0
-            self._rep_peak_angle = 0.0
-            self._current_rep_issues.clear()
-
-        self.last_smoothed_lift = self.smoothed_lift
-        if feedback is None:
-            feedback = "Good position — raise both arms out to shoulder height."
         response.update(
-            {
-                "rep_completed": rep_completed,
-                "rep_duration": (round(rep_duration, 2) if rep_duration else None),
-                "rep_classification": rep_class,
-                "rep_form_quality": rep_form_quality,
-                "form_score": form_score,
-                "avg_form_score": self._avg(self.form_scores),
-                "session_complete": self._is_complete(),
-                "stage": self.stage,
-                "feedback": feedback,
-                "rep_count": self.rep_count,
-                "good_reps": self.good_reps,
-                "flawed_reps": self.flawed_reps,
-                "rejected_reps": self.rejected_reps,
-            }
+            self._summary(), measurement_mode=m.mode, feedback=self.feedback,
+            left_abduction_angle=rounded(m.left.abduction),
+            right_abduction_angle=rounded(m.right.abduction), angle=rounded(raw),
+            smoothed_angle=rounded(smoothed), lift=lift(raw), smoothed_lift=lift(smoothed),
+            left_elbow_angle=rounded(m.left.elbow), right_elbow_angle=rounded(m.right.elbow),
+            left_flexion_angle=rounded(m.left.flexion), right_flexion_angle=rounded(m.right.flexion),
+            left_movement_plane=rounded(m.left.plane), right_movement_plane=rounded(m.right.plane),
+            angle_velocity=rounded(self.velocity),
+            angle_acceleration=rounded(self.last_acceleration),
+            lower_body_assessed=(self.calibrated and self.baseline.stance is not None
+                                 and m.stance is not None),
+            left_knee_angle=rounded(m.stance.knees[0]) if m.stance is not None else None,
+            right_knee_angle=rounded(m.stance.knees[1]) if m.stance is not None else None,
         )
         return response
 
 
+class _WorldLandmarkCapture:
+    """Expose the world output from the shared engine's single VIDEO inference."""
+
+    def __init__(self, landmarker):
+        self.landmarker = landmarker
+        self.world = None
+
+    def detect_for_video(self, image, timestamp_ms):
+        result = self.landmarker.detect_for_video(image, timestamp_ms)
+        self.world = result.pose_world_landmarks[0] if result.pose_world_landmarks else None
+        return result
+
+    def close(self):
+        self.landmarker.close()
+
+
 class LateralRaiseSession:
-    def __init__(
-        self,
-        target_reps: Optional[int] = None,
-        target_sets: int = 1,
-        set_number: int = 1,
-    ):
-        self.engine, self.analyzer = PoseEngine(), LateralRaiseAnalyzer(target_reps)
-        self.target_sets, self.set_number = max(1, target_sets), max(
-            1, min(set_number, max(1, target_sets))
-        )
+    def __init__(self, target_reps: Optional[int] = None, target_sets: int = 1,
+                 set_number: int = 1, *, config: Optional[LateralRaiseConfig] = None,
+                 mirrored: bool = False):
+        self.engine = PoseEngine()
+        self.capture = _WorldLandmarkCapture(self.engine.landmarker)
+        self.engine.landmarker = self.capture
+        self.analyzer = LateralRaiseAnalyzer(target_reps, config=config)
+        self.target_sets = max(1, target_sets)
+        self.set_number = max(1, min(set_number, self.target_sets))
+        self.mirrored = mirrored
 
     def detect(self, frame, timestamp_ms: int) -> dict[str, Any]:
-        landmarks = self.engine.detect(frame, timestamp_ms)
-        result = self.analyzer.update(landmarks, timestamp_ms)
-        result["landmarks"] = (
-            PoseEngine.landmarks_to_json(landmarks) if landmarks else []
+        landmarks = world = None
+        held = False
+        if frame is not None and self.analyzer.accepts_timestamp(timestamp_ms):
+            self.capture.world = None
+            landmarks = self.engine.detect(frame, timestamp_ms)
+            held = self.engine.last_frame_was_held
+            if landmarks is not None and not held:
+                world = self.capture.world
+        shape = getattr(frame, "shape", None)
+        size = (shape[1], shape[0]) if shape is not None and len(shape) >= 2 else None
+        response = self.analyzer.update(
+            landmarks, timestamp_ms, world_landmarks=world, frame_size=size,
+            mirrored=self.mirrored, held=held,
         )
-        result.update(
-            {
-                "set_number": self.set_number,
-                "target_sets": self.target_sets,
-                "exercise_complete": bool(
-                    result["session_complete"] and self.set_number >= self.target_sets
-                ),
-            }
+        response.update(
+            landmarks=PoseEngine.landmarks_to_json(landmarks) if landmarks and not held else [],
+            set_number=self.set_number, target_sets=self.target_sets,
+            exercise_complete=bool(response["session_complete"] and self.set_number >= self.target_sets),
         )
-        return result
+        return response
 
     def close(self):
         self.engine.close()
