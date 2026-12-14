@@ -1,11 +1,11 @@
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-
-import asyncio
 import base64
 import time
 
 import cv2
 import numpy as np
+from anyio import CancelScope
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 
 from src.detectors.upper_body.arnold_press import ArnoldPressSession
 
@@ -13,13 +13,18 @@ router = APIRouter()
 
 
 def decode_frame(raw: str):
-    if "," in raw:
-        raw = raw.split(",")[1]
+    if not raw or len(raw) > 4_000_000:
+        return None
+    try:
+        payload = raw.split(",", 1)[-1]
+        data = np.frombuffer(base64.b64decode(payload, validate=True), dtype=np.uint8)
+        return cv2.imdecode(data, cv2.IMREAD_COLOR) if data.size else None
+    except (ValueError, cv2.error):
+        return None
 
-    image_bytes = base64.b64decode(raw)
-    np_array = np.frombuffer(image_bytes, dtype=np.uint8)
 
-    return cv2.imdecode(np_array, cv2.IMREAD_COLOR)
+def _process_frame(counter, raw, timestamp_ms):
+    return counter.detect(decode_frame(raw), timestamp_ms)
 
 
 def _query_int(websocket: WebSocket, name: str, default: int, lo: int, hi: int) -> int:
@@ -72,7 +77,8 @@ async def arnold_press(websocket: WebSocket):
     target_sets = _query_int(websocket, "target_sets", default=1, lo=1, hi=20)
     set_number = _query_int(websocket, "set_number", default=1, lo=1, hi=target_sets)
 
-    counter = ArnoldPressSession(
+    counter = await run_in_threadpool(
+        ArnoldPressSession,
         target_reps=target_reps,
         target_sets=target_sets,
         set_number=set_number,
@@ -81,22 +87,15 @@ async def arnold_press(websocket: WebSocket):
     try:
         exercise_logged = False
         while True:
-            image = await websocket.receive_text()
-
-            frame = decode_frame(image)
-
-            timestamp = int(time.time() * 1000)
-
-            result = counter.detect(frame, timestamp)
-
+            message = await websocket.receive()
+            if message["type"] == "websocket.disconnect":
+                break
+            timestamp = time.monotonic_ns() // 1_000_000
+            result = await run_in_threadpool(_process_frame, counter, message.get("text"), timestamp)
             exercise_logged = _log_rep_progress("ArnoldPress", result, exercise_logged)
-
             await websocket.send_json(result)
-
-            await asyncio.sleep(0.001)
-
     except WebSocketDisconnect:
-        print("Disconnected: Arnold Press")
-
+        pass
     finally:
-        counter.close()
+        with CancelScope(shield=True):
+            await run_in_threadpool(counter.close)

@@ -273,8 +273,8 @@ export const exercises: ExerciseConfig[] = [
   },
   {
     id: "arnold_press",
-    available: false,
-    completionPercentage: 0,
+    available: true,
+    completionPercentage: 100,
     name: "Arnold Press",
     wsRoute: "/ws/arnold_press",
     mode: "reps",
@@ -284,7 +284,7 @@ export const exercises: ExerciseConfig[] = [
     difficulty: "intermediate",
     tagline: "Full shoulder rotation press",
     category: "upper_body",
-    setupTip: "Rotate palms in as you lower, rotate out as you press up.",
+    setupTip: "Face the camera with hips and overhead wrists in view. Hold elbows forward and palms in for a second. Rotate out as you press, then return fully.",
     cameraMirror: true,
     imageUrl:
       "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQt98kB2UvNIYw-i_OobTJnDqkPCW_zZymVDeW4HTSaiDw6oZ4XMMeWFnY&s=10",
