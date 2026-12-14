@@ -31,6 +31,7 @@ class LateralRaiseConfig:
     min_torso_height: float = 0.10
     max_torso_height: float = 0.62
     min_projected_shoulder_ratio: float = 0.42  # Shoulder width / torso length.
+    min_projected_upper_arm_ratio: float = 0.60  # Fraction of the neutral arm-to-torso ratio.
     max_camera_roll: float = 19.0
     max_camera_yaw: float = 40.0
     max_neutral_torso_lean: float = 28.0
@@ -39,7 +40,7 @@ class LateralRaiseConfig:
     stance_knee_change: float = 24.0
     stance_ankle_shift: float = 0.22  # In initial projected torso lengths.
     stance_coverage: float = 0.8  # Fraction of observed working range.
-    calibration_seconds: float = 0.40
+    calibration_seconds: float = 0.20  # Consistent neutral observations over this interval.
     calibration_angle_span: float = 8.0
     calibration_position_span: float = 0.025  # Fraction of frame height.
     baseline_shift: float = 0.14  # Fraction of frame height.
@@ -53,7 +54,10 @@ class LateralRaiseConfig:
     min_peak_seconds: float = 0.075
     bottom_seconds: float = 0.09
     max_frame_gap: float = 0.24
+    max_aspect_change: float = 0.03  # Ignore small encoder rounding differences.
     max_frame_hip_shift: float = 0.45  # Torso lengths between adjacent samples.
+    min_arm_plane_jump: float = 55.0  # Degrees between elevated observations.
+    max_arm_plane_rate: float = 430.0  # Degrees per second for that jump.
     smoothing_seconds: float = 0.065
     max_attempt_seconds: float = 30.0  # Abandon long pauses, including incomplete lowering.
     fault_seconds: float = 0.12
@@ -141,6 +145,7 @@ class Arm:
     plane: Optional[float]
     outward: float
     elbow: float
+    projected_upper_length: float
 
 
 @dataclass(frozen=True)
@@ -211,6 +216,7 @@ def measure(points, image, mode, mirrored=False) -> Optional[Measurement]:
             signed_angle(depth, down) if mode == "world_3d" else None,
             signed_angle(depth, outward) if mode == "world_3d" else None,
             outward, angle(scale(upper, -1), fore),
+            norm(sub(image[elbow], image[shoulder])),
         ))
     image_hip = midpoint(image[LEFT_HIP], image[RIGHT_HIP])
     image_shoulder = midpoint(image[LEFT_SHOULDER], image[RIGHT_SHOULDER])
@@ -259,13 +265,15 @@ class Attempt:
     peak: float = 0.
     bilateral_peak: float = 0.
     peak_at: Optional[float] = None
-    top_time: float = 0.
+    top_since: Optional[float] = None
     reached_top: bool = False
     lower_at: Optional[float] = None
+    lowest_since_descent: Optional[float] = None
     bottom_at: Optional[float] = None
     peak_speed: float = 0.
     peak_acceleration: float = 0.
     work_time: float = 0.
+    timing_interval: float = 0.
     stance_time: float = 0.
     elbow_min: float = 180.
     elbow_max: float = 0.
@@ -316,6 +324,7 @@ class LateralRaiseAnalyzer:
         self.feedback = None
         self.feedback_at = 0.
         self.last_pose_detected = False
+        self.frame_aspect = None
 
     def _is_complete(self) -> bool:
         return self.target_reps is not None and self.rep_count >= self.target_reps
@@ -448,6 +457,18 @@ class LateralRaiseAnalyzer:
             None, "geometry", "Hold still so the camera can track your joints."
         )
 
+    def _arm_plane_jumped(self, before, after, dt):
+        c = self.config
+        if before is None or dt <= 0:
+            return False
+        threshold = max(c.min_arm_plane_jump, c.max_arm_plane_rate * dt)
+        for old, new in ((before.left, after.left), (before.right, after.right)):
+            if (min(old.elevation, new.elevation) >= c.work_angle
+                    and old.plane is not None and new.plane is not None
+                    and abs(math.remainder(new.plane - old.plane, 360)) > threshold):
+                return True
+        return False
+
     def _neutral_posture_ok(self, m):
         c = self.config
         if angle(m.up, IMAGE_UP) > c.max_neutral_torso_lean:
@@ -479,7 +500,7 @@ class LateralRaiseAnalyzer:
             ) or first.mode != m.mode or (first.stance is None) != (m.stance is None) or dt == 0:
                 self.calibration.clear()
         self.calibration.append((t, m))
-        if len(self.calibration) < 3 or t - self.calibration[0][0] < c.calibration_seconds:
+        if len(self.calibration) < 2 or t - self.calibration[0][0] < c.calibration_seconds:
             return
         middle = sorted((sample for _, sample in self.calibration), key=lambda sample: sample.highest)
         self.baseline = middle[len(middle)//2]
@@ -490,6 +511,16 @@ class LateralRaiseAnalyzer:
         self.neutral_since = self.last_bottom = t
         self.onset = None
         self.calibration.clear()
+
+    def _projected_arm_shortened(self, measurement):
+        baseline = self.baseline
+        c = self.config
+        return any(
+            arm.elevation >= c.work_angle
+            and arm.projected_upper_length * baseline.torso
+            < reference.projected_upper_length * measurement.torso * c.min_projected_upper_arm_ratio
+            for arm, reference in ((measurement.left, baseline.left), (measurement.right, baseline.right))
+        )
 
     def _evidence(self, a, m, dt, raise_speed, acceleration):
         c = self.config
@@ -576,7 +607,9 @@ class LateralRaiseAnalyzer:
                 penalties[group] = max(penalties.get(group, 0.), weight*impact)
         for duration, minimum, key in ((raised, c.fast_raise, "fast_raising"),
                                        (lowered, c.fast_lower, "fast_lowering")):
-            if duration is not None and duration < minimum:
+            # Threshold crossings are sampled, so a duration within one
+            # camera frame of the limit is ambiguous.
+            if duration is not None and duration + a.timing_interval < minimum:
                 issues[key] = FAULTS[key][2]
                 penalties["control"] = max(penalties.get("control", 0.), 15*(1-duration/minimum))
         score = round(max(0., 100-sum(penalties.values())))
@@ -641,21 +674,33 @@ class LateralRaiseAnalyzer:
         a.bilateral_peak = max(a.bilateral_peak, both)
         a.peak_speed = max(a.peak_speed, abs(velocity))
         a.peak_acceleration = max(a.peak_acceleration, abs(acceleration))
+        if m.mode == "projected_2d":
+            evidence = a.faults.setdefault("foreshortened_arm", Evidence())
+            evidence.observe(float(self._projected_arm_shortened(m)), dt, c.fault_seconds)
+            if evidence.streak >= c.fault_seconds:
+                return self._tracking_problem(
+                    response, "foreshortened_arm", "Face the camera and raise your arms out to the sides."
+                )
         self._evidence(a, m, dt, velocity, acceleration)
-        if both >= c.min_peak and m.bilateral >= c.min_peak:
-            if a.top_time == 0 and not a.reached_top:
-                a.peak_at = t
-            a.top_time += dt
-            if a.top_time >= c.min_peak_seconds and not a.reached_top:
-                a.reached_top = True
-                self.phase = "PEAK"
-        else:
-            a.top_time = 0.
+        a.timing_interval = max(a.timing_interval, dt)
+        if not a.reached_top and a.lower_at is None:
+            if m.bilateral >= c.min_peak:
+                if a.top_since is None:
+                    a.top_since = t
+                elif t - a.top_since >= c.min_peak_seconds:
+                    a.peak_at = a.top_since
+                    a.reached_top = True
+                    self.phase = "PEAK"
+            else:
+                a.top_since = None
         if a.peak-high >= c.direction_hysteresis and velocity < 0 and a.lower_at is None:
             a.lower_at = t
+            a.lowest_since_descent = high
             self.phase = "LOWERING"
-        if (self.phase == "LOWERING" and velocity > 0 and high >= c.work_angle
-                and a.peak-high >= c.direction_hysteresis):
+        if self.phase == "LOWERING":
+            a.lowest_since_descent = min(high, a.lowest_since_descent)
+        if (self.phase == "LOWERING" and high >= c.work_angle
+                and high - a.lowest_since_descent >= c.direction_hysteresis):
             self._end("PARTIAL", response)
             self.phase, self.neutral_since = "VALIDATING_POSITION", None
             return "Lower both arms fully before starting the next rep."
@@ -734,6 +779,14 @@ class LateralRaiseAnalyzer:
             if not (math.isfinite(width) and math.isfinite(height) and width > 0 and height > 0):
                 return self._tracking_problem(response, "frame_size", "Waiting for a valid camera frame.")
             aspect = width/height
+            previous_aspect, self.frame_aspect = self.frame_aspect, aspect
+            if (previous_aspect is not None and
+                    abs(aspect / previous_aspect - 1) > self.config.max_aspect_change):
+                self.baseline = None
+                self.calibrated = False
+                return self._tracking_problem(
+                    response, "camera_change", "Camera framing changed. Lower both arms to restart."
+                )
         m, reason, message = self._sample(landmarks, world_landmarks, aspect, mirrored, response)
         self.last_pose_detected = response["pose_detected"]
         if m is None:
@@ -751,6 +804,10 @@ class LateralRaiseAnalyzer:
             self.config.max_frame_hip_shift * self.last_measurement.torso
         ):
             return self._tracking_problem(response, "landmark_jump", "Hold still, then lower both arms to restart.")
+        if self.attempt is not None and self._arm_plane_jumped(self.last_measurement, m, dt):
+            return self._tracking_problem(
+                response, "arm_tracking_jump", "Arm tracking became unreliable. Lower both arms to restart."
+            )
         self.last_pose_time = t
         self.last_measurement = m
         if self.attempt is None:
@@ -766,6 +823,8 @@ class LateralRaiseAnalyzer:
             return self._tracking_problem(response, "geometry_change", "Lower both arms to recalibrate.")
         else:
             message = self._advance(t, dt, m, response)
+            if response["tracking_issue"] is not None:
+                return response
         if (self.feedback is None or response["attempt_outcome"] is not None
                 or t-self.feedback_at >= self.config.feedback_hold) and message != self.feedback:
             self.feedback, self.feedback_at = message, t

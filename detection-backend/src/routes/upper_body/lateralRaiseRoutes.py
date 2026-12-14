@@ -1,4 +1,5 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from starlette.concurrency import run_in_threadpool
 
 import asyncio
 import base64
@@ -22,6 +23,26 @@ def decode_frame(raw: str):
     np_array = np.frombuffer(image_bytes, dtype=np.uint8)
 
     return cv2.imdecode(np_array, cv2.IMREAD_COLOR)
+
+
+def _process_frame(counter: LateralRaiseSession, image: str, timestamp: int) -> dict:
+    try:
+        frame = decode_frame(image)
+    except (ValueError, cv2.error):
+        frame = None
+
+    try:
+        result = counter.detect(frame, timestamp)
+    except (RuntimeError, ValueError, cv2.error):
+        logger.exception("Lateral raise pose inference failed")
+        frame = None
+        result = counter.detect(None, timestamp)
+
+    # Every incoming frame gets a reply so the camera can release its slot.
+    if frame is None and not result["session_complete"]:
+        result["feedback"] = "Camera frame unavailable. Lower both arms to restart."
+        result["tracking_issue"] = "frame_unavailable"
+    return result
 
 
 def _query_int(websocket: WebSocket, name: str, default: int, lo: int, hi: int) -> int:
@@ -90,7 +111,8 @@ async def lateral_raise(websocket: WebSocket):
     target_sets = _query_int(websocket, "target_sets", default=1, lo=1, hi=20)
     set_number = _query_int(websocket, "set_number", default=1, lo=1, hi=target_sets)
 
-    counter = LateralRaiseSession(
+    counter = await run_in_threadpool(
+        LateralRaiseSession,
         target_reps=target_reps,
         target_sets=target_sets,
         set_number=set_number,
@@ -106,23 +128,8 @@ async def lateral_raise(websocket: WebSocket):
             image = await websocket.receive_text()
             timestamp = max(time.monotonic_ns() // 1_000_000, last_ts + 1)
             last_ts = timestamp
-            try:
-                frame = decode_frame(image)
-            except (ValueError, cv2.error):
-                frame = None
-
-            try:
-                result = counter.detect(frame, timestamp)
-            except (RuntimeError, ValueError, cv2.error):
-                logger.exception("Lateral raise pose inference failed")
-                frame = None
-                result = counter.detect(None, timestamp)
-
-            # The camera client releases its in-flight slot on every reply.
-            # An undecodable frame also ends an active attempt as lost tracking.
-            if frame is None and not result["session_complete"]:
-                result["feedback"] = "Camera frame unavailable. Lower both arms to restart."
-                result["tracking_issue"] = "frame_unavailable"
+            # Inference is serial for this session, while other requests can run.
+            result = await run_in_threadpool(_process_frame, counter, image, timestamp)
 
             exercise_logged = _log_rep_progress("LateralRaise", result, exercise_logged)
 
